@@ -10,8 +10,8 @@ const auth = useAuthStore()
 
 const menus = [
   { path: '/dashboard', title: '工作台', icon: 'HomeFilled' },
-  { path: '/vehicles', title: '车辆档案', icon: 'Van' },
-  { path: '/inspections', title: '检测单', icon: 'Document' },
+  { path: '/vehicles', title: '车辆档案', icon: 'Van', roles: ['DEALER', 'INSPECTOR', 'OPERATOR', 'ADMIN'] },
+  { path: '/inspections', title: '检测单', icon: 'Document', roles: ['DEALER', 'INSPECTOR', 'OPERATOR', 'ADMIN'] },
   { path: '/approvals', title: '审批待办', icon: 'Stamp', roles: ['OPERATOR', 'ADMIN'] },
   { path: '/report-center', title: '报告中心', icon: 'Document' },
   { path: '/intentions', title: '交易意向', icon: 'ShoppingCart' },

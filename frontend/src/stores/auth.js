@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { login as loginApi, fetchMe } from '@/api/auth'
+import { login as loginApi, register as registerApi, fetchMe } from '@/api/auth'
 import { getToken, getUser, saveAuth, clearAuth } from '@/utils/auth'
 
 export const useAuthStore = defineStore('auth', {
@@ -15,6 +15,15 @@ export const useAuthStore = defineStore('auth', {
   actions: {
     async login(form) {
       const data = await loginApi(form)
+      this.applyAuth(data)
+      return data
+    },
+    async register(form) {
+      const data = await registerApi(form)
+      this.applyAuth(data)
+      return data
+    },
+    applyAuth(data) {
       this.token = data.token
       this.user = {
         userId: data.userId,
@@ -24,7 +33,6 @@ export const useAuthStore = defineStore('auth', {
         roleLabel: data.roleLabel
       }
       saveAuth(this.token, this.user)
-      return data
     },
     async refreshMe() {
       const me = await fetchMe()

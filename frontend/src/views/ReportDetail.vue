@@ -4,8 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import QRCode from 'qrcode'
 import { useAuthStore } from '@/stores/auth'
-import { getReport, submitCorrection } from '@/api/report'
+import { getReport, submitCorrection, downloadReportPdf } from '@/api/report'
 import { verifyReport } from '@/api/evidence'
+import { verifyAttachment } from '@/api/attachment'
 import { createIntention } from '@/api/intention'
 import { createDispute } from '@/api/dispute'
 
@@ -93,6 +94,30 @@ async function doVerify() {
 
 function print() {
   window.print()
+}
+
+async function downloadPdf() {
+  try {
+    const blob = await downloadReportPdf(reportNo)
+    const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+    window.open(url, '_blank')
+    setTimeout(() => URL.revokeObjectURL(url), 30000)
+  } catch (e) {
+    ElMessage.error('PDF 生成失败，请稍后重试')
+  }
+}
+
+async function checkPhoto(attachment) {
+  try {
+    const result = await verifyAttachment(attachment.id)
+    if (result.matched) {
+      ElMessage.success(result.message)
+    } else {
+      ElMessage.error(result.message)
+    }
+  } catch (e) {
+    ElMessage.error('附件校验失败')
+  }
 }
 
 function openPhoto(attachment) {
@@ -196,6 +221,7 @@ onMounted(load)
         <el-button v-if="canCorrect" @click="openCorrection">申请更正</el-button>
         <el-button @click="openQr">二维码</el-button>
         <el-button @click="doVerify">验真</el-button>
+        <el-button type="success" plain @click="downloadPdf">下载 PDF</el-button>
         <el-button type="primary" @click="print">打印报告</el-button>
       </div>
     </div>
@@ -267,6 +293,9 @@ onMounted(load)
             <div class="photo-meta">
               <span class="photo-name">{{ attachment.fileName }}</span>
               <span v-if="attachment.originHash" class="photo-hash">{{ attachment.originHash.slice(0, 8) }}</span>
+            </div>
+            <div class="photo-actions">
+              <el-button link size="small" type="primary" @click.stop="checkPhoto(attachment)">校验指纹</el-button>
             </div>
           </div>
         </div>
@@ -592,6 +621,11 @@ code {
 .photo-hash {
   font-family: Consolas, monospace;
   color: #98a2b3;
+}
+
+.photo-actions {
+  padding: 0 8px 6px;
+  text-align: right;
 }
 
 @media print {

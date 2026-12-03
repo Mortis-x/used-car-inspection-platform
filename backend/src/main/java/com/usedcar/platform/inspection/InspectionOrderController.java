@@ -43,7 +43,7 @@ public class InspectionOrderController {
     }
 
     @PostMapping
-    @RequireRole({"DEALER", "OPERATOR"})
+    @RequireRole({"DEALER", "OPERATOR", "INSPECTOR", "ADMIN"})
     public ApiResponse<InspectionOrder> create(@Valid @RequestBody CreateOrderRequest request) {
         return ApiResponse.ok(orderService.create(request));
     }

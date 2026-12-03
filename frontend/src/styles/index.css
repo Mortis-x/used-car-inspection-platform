@@ -13,11 +13,88 @@ body {
   font-family: 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
   color: #1f2d3d;
   background: #f4f6f9;
+  -webkit-font-smoothing: antialiased;
 }
 
+/* ---------- 通用卡片 ---------- */
 .page-card {
   background: #fff;
-  border-radius: 8px;
+  border-radius: 12px;
   padding: 20px;
   box-shadow: 0 1px 4px rgba(15, 35, 95, 0.06);
+}
+
+/* ---------- 滚动条 ---------- */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d3dae6;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #b9c4d4;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---------- 表格 ---------- */
+.el-table {
+  --el-table-header-bg-color: #f7f9fc;
+  --el-table-header-text-color: #16233a;
+  --el-table-row-hover-bg-color: #f5f8ff;
+  border-radius: 10px;
+}
+
+.el-table th.el-table__cell {
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.2px;
+}
+
+.el-table td.el-table__cell {
+  font-size: 13px;
+}
+
+.el-table__inner-wrapper::before {
+  display: none;
+}
+
+/* ---------- 表单控件 ---------- */
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  border-radius: 8px;
+}
+
+.el-button {
+  border-radius: 8px;
+  font-weight: 500;
+}
+
+/* ---------- 弹窗 ---------- */
+.el-dialog {
+  border-radius: 14px;
+}
+
+.el-drawer__header {
+  margin-bottom: 12px;
+  font-weight: 600;
+  color: #16233a;
+}
+
+/* ---------- 标签 ---------- */
+.el-tag {
+  border-radius: 6px;
+}
+
+/* ---------- 空状态 ---------- */
+.el-empty__description p {
+  font-size: 13px;
+  color: #98a2b3;
 }
