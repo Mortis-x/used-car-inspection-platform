@@ -1,6 +1,7 @@
 package com.usedcar.platform.attachment;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.usedcar.platform.attachment.dto.AttachmentIntegrity;
 import com.usedcar.platform.attachment.dto.AttachmentView;
 import com.usedcar.platform.audit.AuditLogService;
 import com.usedcar.platform.auth.AuthContext;
@@ -130,6 +131,7 @@ public class AttachmentService {
             String base = "orders/" + orderId + "/" + attachmentId;
             String originPath;
             String thumbPath = null;
+            String objectHash;
 
             boolean isImage = contentType != null && contentType.startsWith("image/");
             BufferedImage image = isImage ? ImageIO.read(tempFile.toFile()) : null;
@@ -139,6 +141,7 @@ public class AttachmentService {
                 originPath = base + "_origin.jpg";
                 objectStorageService.upload(originPath, new ByteArrayInputStream(originBytes),
                         originBytes.length, "image/jpeg");
+                objectHash = sha256Hex(originBytes);
 
                 byte[] thumbBytes = thumbnail(image);
                 thumbPath = base + "_thumb.jpg";
@@ -146,10 +149,10 @@ public class AttachmentService {
                         thumbBytes.length, "image/jpeg");
             } else {
                 originPath = base + "_origin" + extensionOf(contentType);
-                long size = Files.size(tempFile);
-                try (InputStream input = Files.newInputStream(tempFile)) {
-                    objectStorageService.upload(originPath, input, size, contentType);
-                }
+                byte[] rawBytes = Files.readAllBytes(tempFile);
+                objectStorageService.upload(originPath, new ByteArrayInputStream(rawBytes),
+                        rawBytes.length, contentType);
+                objectHash = sha256Hex(rawBytes);
             }
 
             Attachment done = new Attachment();
@@ -157,6 +160,7 @@ public class AttachmentService {
             done.setStatus("DONE");
             done.setOriginPath(originPath);
             done.setThumbPath(thumbPath);
+            done.setObjectHash(objectHash);
             attachmentMapper.updateById(done);
         } catch (Exception e) {
             log.warn("附件处理失败 id={}: {}", attachmentId, e.getMessage());
@@ -246,6 +250,37 @@ public class AttachmentService {
         }
     }
 
+    /**
+     * 附件完整性校验：重新取回对象存储中的文件计算 SHA-256，与入库指纹比对。
+     */
+    public AttachmentIntegrity verify(Long attachmentId) {
+        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        if (attachment == null) {
+            throw new BizException(404, "附件不存在");
+        }
+        if (attachment.getOriginPath() == null) {
+            throw new BizException("附件尚未处理完成，暂不可校验");
+        }
+        byte[] bytes = objectStorageService.download(attachment.getOriginPath());
+        String actual = sha256Hex(bytes);
+        String expected = attachment.getObjectHash();
+        if (expected == null) {
+            return new AttachmentIntegrity(attachmentId, attachment.getFileName(),
+                    null, actual, false, "该附件未记录对象指纹（历史数据），无法比对");
+        }
+        boolean matched = expected.equalsIgnoreCase(actual);
+        return new AttachmentIntegrity(attachmentId, attachment.getFileName(), expected, actual, matched,
+                matched ? "校验通过：附件内容与存证指纹一致" : "校验失败：附件内容已被替换或损坏");
+    }
+
+    private String sha256Hex(byte[] data) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(data));
+        } catch (Exception e) {
+            throw new IllegalStateException("计算 SHA-256 失败", e);
+        }
+    }
     private String truncate(String message) {
         if (message == null) {
             return "未知错误";

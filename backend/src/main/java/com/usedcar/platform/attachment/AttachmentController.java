@@ -1,5 +1,6 @@
 package com.usedcar.platform.attachment;
 
+import com.usedcar.platform.attachment.dto.AttachmentIntegrity;
 import com.usedcar.platform.attachment.dto.AttachmentView;
 import com.usedcar.platform.common.ApiResponse;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,6 +33,11 @@ public class AttachmentController {
                                                @RequestParam("file") MultipartFile file,
                                                @RequestParam(required = false) Long itemId) {
         return ApiResponse.ok(attachmentService.upload(orderId, itemId, file));
+    }
+
+    @GetMapping("/attachments/{id}/verify")
+    public ApiResponse<AttachmentIntegrity> verify(@PathVariable Long id) {
+        return ApiResponse.ok(attachmentService.verify(id));
     }
 
     @GetMapping("/attachments/{id}/url")
