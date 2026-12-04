@@ -29,10 +29,19 @@ class IntentionServiceTest {
     void counterOfferRequiresBuyerConfirmation() {
         AuthContext.set(new UserPrincipal(2L, "dealer", "", "DEALER"));
         var order = new IntentionOrder();
+        order.setId(4L);
         order.setReportId(3L);
         order.setBuyerId(1L);
         order.setStatus("PENDING");
         when(orders.selectOne(any())).thenReturn(order);
+        // 成交校验需要报告与车辆信息，这里给出可以正常解析的报告
+        var report = new InspectionReport();
+        report.setId(3L);
+        report.setVehicleId(9L);
+        when(reports.selectById(3L)).thenReturn(report);
+        // 该车辆此前没有其他成交记录
+        when(orders.findSaleForUpdate(9L)).thenReturn(null);
+        when(orders.selectOpenForVehicle(9L)).thenReturn(java.util.List.of(4L));
 
         service.counter(4L, 12000L);
         assertThrows(BizException.class, () -> service.counter(4L, 14000L));
@@ -40,6 +49,26 @@ class IntentionServiceTest {
         assertEquals(12000L, order.getDealerReplyPrice());
         AuthContext.set(new UserPrincipal(1L, "buyer", "", "BUYER"));
         assertEquals("ACCEPTED", service.confirmCounter(4L).getStatus());
+    }
+
+    @Test
+    void cannotAcceptWhenVehicleAlreadySold() {
+        AuthContext.set(new UserPrincipal(2L, "dealer", "", "DEALER"));
+        var order = new IntentionOrder();
+        order.setId(5L);
+        order.setReportId(3L);
+        order.setBuyerId(2L);
+        order.setStatus("PENDING");
+        when(orders.selectOne(any())).thenReturn(order);
+        var report = new InspectionReport();
+        report.setId(3L);
+        report.setVehicleId(9L);
+        when(reports.selectById(3L)).thenReturn(report);
+        // 同一车辆已有其他意向成交
+        when(orders.findSaleForUpdate(9L)).thenReturn(99L);
+
+        assertThrows(BizException.class, () -> service.accept(5L));
+        assertEquals("PENDING", order.getStatus());
     }
 
     @Test
