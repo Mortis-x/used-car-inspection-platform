@@ -30,6 +30,10 @@ public class ApprovalRow {
     private Integer totalScore;
     private String grade;
     private String applyName;
+    private String approveName;
+    private Long priceLow;
+    private Long priceHigh;
+    private Integer version;
 
     public String getStatusLabel() {
         return switch (status) {

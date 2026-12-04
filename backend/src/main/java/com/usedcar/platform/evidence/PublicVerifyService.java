@@ -15,6 +15,9 @@ import com.usedcar.platform.vehicle.Vehicle;
 import com.usedcar.platform.vehicle.VehicleMapper;
 import org.springframework.stereotype.Service;
 
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -35,6 +38,7 @@ public class PublicVerifyService {
     private final VerifyRecordMapper verifyRecordMapper;
     private final EvidenceService evidenceService;
     private final Canonicalizer canonicalizer;
+    private final FullReportSnapshot fullSnapshot;
 
     public PublicVerifyService(InspectionReportMapper reportMapper,
                                VehicleMapper vehicleMapper,
@@ -42,7 +46,7 @@ public class PublicVerifyService {
                                EvidenceChainMapper chainMapper,
                                VerifyRecordMapper verifyRecordMapper,
                                EvidenceService evidenceService,
-                               Canonicalizer canonicalizer) {
+                               Canonicalizer canonicalizer, FullReportSnapshot fullSnapshot) {
         this.reportMapper = reportMapper;
         this.vehicleMapper = vehicleMapper;
         this.itemMapper = itemMapper;
@@ -50,8 +54,10 @@ public class PublicVerifyService {
         this.verifyRecordMapper = verifyRecordMapper;
         this.evidenceService = evidenceService;
         this.canonicalizer = canonicalizer;
+        this.fullSnapshot = fullSnapshot;
     }
 
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public PublicVerifyResult verify(String reportNo, String ip, String userAgent) {
         InspectionReport report = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
                 .eq(InspectionReport::getReportNo, reportNo)
@@ -74,24 +80,58 @@ public class PublicVerifyService {
                     PublicVerifyResultFactory.fail(report, vehicle, "未找到该报告的存证记录"),
                     "FAIL", null);
         }
+        if (vehicle == null || report.getIssuedAt() == null || !report.getId().equals(chain.getReportId())
+                || report.getCanonicalJson() == null
+                || !HashChain.sha256Hex(report.getCanonicalJson()).equals(chain.getReportHash())) {
+            return record(reportNo, ip, userAgent,
+                    PublicVerifyResultFactory.fail(report, vehicle, "报告快照或关联数据与存证不一致"),
+                    "FAIL", null);
+        }
         if (!evidenceService.verifyAll().valid()) {
             return record(reportNo, ip, userAgent,
                     PublicVerifyResultFactory.fail(report, vehicle, "存证链完整性校验未通过"),
                     "FAIL", null);
         }
 
-        List<DefectEntry> defects = defectsOf(report.getOrderId());
+        JsonNode stored = FullReportSnapshot.read(report.getCanonicalJson());
+        boolean full = stored.path("schemaVersion").asInt() == 2;
+        boolean archived = "SUPERSEDED".equals(report.getStatus());
+        if (full && !archived && reportMapper.hasIssuedSuccessor(report.getOrderId(), report.getVersion())) {
+            return record(reportNo, ip, userAgent, PublicVerifyResultFactory.fail(report, vehicle,
+                    "报告状态与出具版本不一致"), "FAIL", null);
+        }
+        List<DefectEntry> defects;
+        if ("SUPERSEDED".equals(report.getStatus())) {
+            // 更正会更新同一检测单的明细。旧版本使用已核对指纹的出具时缺陷。
+            if (!reportMapper.hasIssuedSuccessor(report.getOrderId(), report.getVersion())) {
+                return record(reportNo, ip, userAgent,
+                        PublicVerifyResultFactory.fail(report, vehicle, "归档报告缺少后续存证版本"),
+                        "FAIL", null);
+            }
+            try {
+                defects = Canonicalizer.readDefects(report.getCanonicalJson());
+            } catch (IllegalArgumentException e) {
+                return record(reportNo, ip, userAgent,
+                        PublicVerifyResultFactory.fail(report, vehicle, "归档报告快照格式异常"),
+                        "FAIL", null);
+            }
+        } else {
+            defects = defectsOf(report.getOrderId());
+        }
         ReportSnapshot current = new ReportSnapshot(
                 report.getReportNo(), vehicle.getVin(), vehicle.getMileage(),
                 report.getTotalScore(), report.getGrade(), defects,
                 report.getPriceLow(), report.getPriceHigh(),
                 report.getIssuedAt().atZone(ZoneId.systemDefault()).toInstant());
         String currentCanonical = canonicalizer.canonicalize(current);
+        if (full) {
+            currentCanonical = fullSnapshot.capture(report, currentCanonical, archived ? stored.required("items") : null);
+        }
         String currentHash = HashChain.sha256Hex(currentCanonical);
 
         if (currentHash.equals(chain.getReportHash())) {
             return record(reportNo, ip, userAgent,
-                    PublicVerifyResultFactory.pass(report, vehicle, chain, defects),
+                    PublicVerifyResultFactory.pass(report, vehicle, chain, defects, full),
                     "PASS", null);
         }
 
@@ -132,6 +172,13 @@ public class PublicVerifyService {
             JsonNode stored = MAPPER.readTree(storedJson);
             JsonNode current = MAPPER.readTree(currentJson);
             String[] fields = {"reportNo", "vin", "mileage", "totalScore", "grade", "priceLow", "priceHigh", "issuedAt", "defects"};
+            // Public responses identify changed groups without exposing remarks, file paths or identity fields.
+            for (var group : Map.of("report", "报告字段", "vehicle", "车辆档案", "order", "检测单",
+                    "items", "逐项检测记录", "attachments", "附件清单及指纹").entrySet()) {
+                if (!stored.path(group.getKey()).equals(current.path(group.getKey()))) {
+                    diffs.add(new FieldDiff(group.getValue(), "出具时的记录", "与存证不一致"));
+                }
+            }
             for (String field : fields) {
                 String storedValue = text(stored.get(field));
                 String currentValue = text(current.get(field));
@@ -174,7 +221,8 @@ public class PublicVerifyService {
         List<DefectEntry> defects = new ArrayList<>();
         for (InspectionItem item : items) {
             int level = item.getDefectLevel() == null ? 0 : item.getDefectLevel();
-            Integer deduct = item.getDefectDeduct() != null ? item.getDefectDeduct() : LEVEL_DEDUCT[level];
+            Integer deduct = item.getDefectDeduct() != null ? item.getDefectDeduct()
+                    : level < LEVEL_DEDUCT.length ? LEVEL_DEDUCT[level] : null;
             defects.add(new DefectEntry(item.getItemCode(), level, deduct));
         }
         return defects;
@@ -186,8 +234,9 @@ public class PublicVerifyService {
     private static final class PublicVerifyResultFactory {
 
         static PublicVerifyResult pass(InspectionReport report, Vehicle vehicle,
-                                       EvidenceChainRecord chain, List<DefectEntry> defects) {
-            return build(report, vehicle, true, "验真通过：报告内容与存证链一致",
+                                       EvidenceChainRecord chain, List<DefectEntry> defects, boolean full) {
+            return build(report, vehicle, true, full ? "验真通过：报告字段与出具存证一致"
+                    : "历史报告摘要验真通过（v1，仅覆盖出具时存证的摘要字段）",
                     chain.getSeqNo(), chain.getRecordHash(), defects, List.of());
         }
 

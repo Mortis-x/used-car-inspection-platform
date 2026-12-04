@@ -5,11 +5,11 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import {
   listInspections, getInspection, createInspection, startInspection,
-  submitInspection, withdrawInspection, getOrderTimeline
+  resumeInspection, submitInspection, withdrawInspection, getOrderTimeline
 } from '@/api/inspection'
 import { listVehicles } from '@/api/vehicle'
 import { listTemplates, listUsersByRole } from '@/api/template'
-import { generateReport } from '@/api/report'
+import { generateReport, generateReports } from '@/api/report'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -27,16 +27,19 @@ const statusOptions = [
   { value: 'PENDING', label: '待检测' },
   { value: 'INSPECTING', label: '检测中' },
   { value: 'PENDING_REPORT', label: '待出报告' },
+  { value: 'PENDING_APPROVAL', label: '待审批' },
   { value: 'ISSUED', label: '已出报告' },
   { value: 'WITHDRAWN', label: '已撤回' }
 ]
 
 const loading = ref(false)
 const rows = ref([])
+const selectedOrders = ref([])
+const generatingBatch = ref(false)
 const total = ref(0)
 const query = reactive({ status: '', keyword: '', page: 1, size: 10 })
 
-const canCreate = computed(() => ['DEALER', 'OPERATOR', 'INSPECTOR', 'ADMIN'].includes(auth.role))
+const canCreate = computed(() => ['DEALER', 'OPERATOR', 'ADMIN'].includes(auth.role))
 const isInspector = computed(() => auth.role === 'INSPECTOR')
 
 const dialogVisible = ref(false)
@@ -49,7 +52,7 @@ const detailVisible = ref(false)
 const timeline = ref([])
 
 const timelineActionLabels = {
-  CREATE: '创建检测单', START: '开始检测', SUBMIT: '提交检测结果', WITHDRAW: '撤回检测单',
+  CREATE: '创建检测单', START: '开始检测', SUBMIT: '提交检测结果', WITHDRAW: '撤回检测单', RESUME: '恢复检测',
   APPLY: '提交报告复核', ISSUE: '报告出具并存证', REJECT: '复核驳回',
   CORRECT_APPLY: '申请报告更正', UPLOAD: '上传附件'
 }
@@ -142,7 +145,29 @@ function canFill(row) {
 }
 
 function canGenerate(row) {
-  return row.status === 'PENDING_REPORT' && ['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role)
+  return row.status === 'PENDING_REPORT' && (['OPERATOR', 'ADMIN'].includes(auth.role)
+    || (isInspector.value && row.inspectorId === auth.user?.userId))
+}
+
+async function generateSelected() {
+  if (!selectedOrders.value.length || generatingBatch.value) return
+  const orders = selectedOrders.value.slice()
+  await ElMessageBox.confirm(`为选中的 ${orders.length} 张检测单生成报告并提交复核？`, '批量出报告')
+  generatingBatch.value = true
+  try {
+    const results = await generateReports(orders.map(row => row.id))
+    const failed = results.filter(result => result.error)
+    if (failed.length) {
+      const names = new Map(orders.map(row => [row.id, row.orderNo]))
+      await ElMessageBox.alert(failed.map(r => `${names.get(r.orderId)}：${r.error}`).join('；'),
+        `已提交 ${results.length - failed.length} 张，失败 ${failed.length} 张`)
+    } else {
+      ElMessage.success(`已生成 ${results.length} 份报告并提交复核`)
+    }
+  } finally {
+    generatingBatch.value = false
+    await load()
+  }
 }
 
 async function doGenerate(row) {
@@ -169,6 +194,12 @@ async function doStart(row) {
   load()
 }
 
+async function doResume(row) {
+  await resumeInspection(row.id)
+  ElMessage.success('已恢复检测，可继续录入')
+  goFill(row)
+}
+
 async function doSubmit(row) {
   try {
     await submitInspection(row.id)
@@ -180,7 +211,7 @@ async function doSubmit(row) {
 }
 
 async function doWithdraw(row) {
-  const { value } = await ElMessageBox.prompt('请填写撤回原因', `撤回检测单 ${row.orderNo}`, {
+  const { value } = await ElMessageBox.prompt(isInspector.value ? '撤回后会保留已录入内容，可在列表中恢复检测。请填写撤回原因。' : '撤回后检测师将无法继续录入。请填写撤回原因。', `撤回检测单 ${row.orderNo}`, {
     confirmButtonText: '确认撤回',
     cancelButtonText: '取消',
     inputPattern: /\S+/,
@@ -211,10 +242,16 @@ onMounted(load)
         />
         <el-button type="primary" plain @click="query.page = 1; load()">查询</el-button>
       </div>
-      <el-button v-if="canCreate" type="primary" @click="openCreate">新建检测单</el-button>
+      <div>
+        <el-button v-if="['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role)" :disabled="!selectedOrders.length"
+          :loading="generatingBatch" @click="generateSelected">批量出报告</el-button>
+        <el-button v-if="canCreate" type="primary" @click="openCreate">新建检测单</el-button>
+      </div>
     </div>
 
-    <el-table v-loading="loading" :data="rows" stripe height="520">
+    <el-table v-loading="loading" :data="rows" stripe height="520" @selection-change="selectedOrders = $event">
+      <el-table-column v-if="['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role)"
+        type="selection" :selectable="canGenerate" width="42" />
       <el-table-column prop="orderNo" label="检测单号" width="165" />
       <el-table-column label="车辆" min-width="220">
         <template #default="{ row }">
@@ -233,6 +270,8 @@ onMounted(load)
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
           <el-button v-if="canStart(row)" link type="warning" @click="doStart(row)">开始检测</el-button>
+          <el-button v-if="row.resumable && isInspector && row.inspectorId === auth.user?.userId"
+            link type="primary" @click="doResume(row)">恢复检测</el-button>
           <el-button v-if="canFill(row)" link type="primary" @click="goFill(row)">录入</el-button>
           <el-button v-if="canSubmit(row)" link type="success" @click="doSubmit(row)">提交</el-button>
           <el-button v-if="canGenerate(row)" link type="success" @click="doGenerate(row)">出报告</el-button>

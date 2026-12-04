@@ -12,6 +12,14 @@ import java.util.List;
 public interface InspectionReportMapper extends BaseMapper<InspectionReport> {
 
     @Select("""
+            select exists(select 1 from inspection_report r
+                          join evidence_chain e on e.report_id = r.id and e.report_no = r.report_no
+                          where r.order_id = #{orderId} and r.version > #{version}
+                          and r.status in ('ACTIVE', 'SUPERSEDED'))
+            """)
+    boolean hasIssuedSuccessor(@Param("orderId") Long orderId, @Param("version") Integer version);
+
+    @Select("""
             <script>
             select r.report_no, r.version, r.total_score, r.grade, r.price_low, r.price_high, r.issued_at,
                    v.brand, v.model, v.plate_no, v.mileage

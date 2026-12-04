@@ -64,7 +64,7 @@ public class DashboardController {
                 SELECT COUNT(*) FROM intention_order i
                 JOIN inspection_report r ON r.id = i.report_id
                 JOIN vehicle v ON v.id = r.vehicle_id
-                WHERE i.status IN ('PENDING','COUNTERED') AND (v.dealer_id = ? OR v.dealer_id IS NULL)
+                WHERE i.status = 'PENDING' AND (v.dealer_id = ? OR v.dealer_id IS NULL)
                 """, principal.id());
 
         return ApiResponse.ok(new DashboardSummary(

@@ -39,26 +39,23 @@ public class IntentionService {
     public List<IntentionRow> list() {
         UserPrincipal principal = AuthContext.require();
         Long buyerId = Role.BUYER.name().equals(principal.role()) ? principal.id() : null;
-        return intentionOrderMapper.selectRows(buyerId);
+        Long dealerId = principal.hasRole("DEALER") ? principal.id() : null;
+        return intentionOrderMapper.selectRows(buyerId, dealerId);
     }
 
     @Transactional
     public IntentionOrder create(CreateIntentionRequest request) {
         InspectionReport report = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
                 .eq(InspectionReport::getReportNo, request.reportNo())
-                .last("limit 1"));
+                .last("limit 1 for update"));
         if (report == null || !"ACTIVE".equals(report.getStatus())) {
             throw new BizException("只有已生效报告可以发起购车意向");
         }
         if (request.offerPrice() == null || request.offerPrice() <= 0) {
             throw new BizException("出价必须大于 0");
         }
-        Long duplicate = intentionOrderMapper.selectCount(Wrappers.<IntentionOrder>lambdaQuery()
-                .eq(IntentionOrder::getReportId, report.getId())
-                .eq(IntentionOrder::getBuyerId, AuthContext.userId())
-                .in(IntentionOrder::getStatus, List.of("PENDING", "COUNTERED")));
-        if (duplicate != null && duplicate > 0) {
-            throw new BizException("你对该报告已有进行中的意向单");
+        if (intentionOrderMapper.existingOfferStatus(report.getId(), AuthContext.userId()) != null) {
+            throw new BizException("你对该报告已有进行中或已成交的意向单");
         }
 
         IntentionOrder intention = new IntentionOrder();
@@ -78,7 +75,7 @@ public class IntentionService {
     public IntentionOrder counter(Long id, Long price) {
         IntentionOrder intention = require(id);
         requireDealer(intention);
-        if (!List.of("PENDING", "COUNTERED").contains(intention.getStatus())) {
+        if (!"PENDING".equals(intention.getStatus())) {
             throw new BizException("当前状态不支持还价");
         }
         if (price == null || price <= 0) {
@@ -95,7 +92,7 @@ public class IntentionService {
     public IntentionOrder accept(Long id) {
         IntentionOrder intention = require(id);
         requireDealer(intention);
-        if (!List.of("PENDING", "COUNTERED").contains(intention.getStatus())) {
+        if (!"PENDING".equals(intention.getStatus())) {
             throw new BizException("当前状态不支持接受");
         }
         intention.setStatus("ACCEPTED");
@@ -108,7 +105,7 @@ public class IntentionService {
     public IntentionOrder reject(Long id) {
         IntentionOrder intention = require(id);
         requireDealer(intention);
-        if (!List.of("PENDING", "COUNTERED").contains(intention.getStatus())) {
+        if (!"PENDING".equals(intention.getStatus())) {
             throw new BizException("当前状态不支持拒绝");
         }
         intention.setStatus("REJECTED");
@@ -162,7 +159,8 @@ public class IntentionService {
     }
 
     private IntentionOrder require(Long id) {
-        IntentionOrder intention = intentionOrderMapper.selectById(id);
+        IntentionOrder intention = intentionOrderMapper.selectOne(Wrappers.<IntentionOrder>lambdaQuery()
+                .eq(IntentionOrder::getId, id).last("for update"));
         if (intention == null) {
             throw new BizException(404, "意向单不存在");
         }

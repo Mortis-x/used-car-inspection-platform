@@ -16,6 +16,10 @@ export function startInspection(id) {
   return request.post(`/inspections/${id}/start`)
 }
 
+export function resumeInspection(id) {
+  return request.post(`/inspections/${id}/resume`)
+}
+
 export function submitInspection(id) {
   return request.post(`/inspections/${id}/submit`)
 }

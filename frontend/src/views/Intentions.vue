@@ -36,6 +36,7 @@ async function doCounter(row) {
     inputErrorMessage: '请输入正确的金额'
   })
   await counterIntention(row.id, Math.round(Number(value) * 100))
+  row.status = 'COUNTERED'
   ElMessage.success('还价已提交')
   load()
 }
@@ -92,7 +93,7 @@ async function doDeclineCounter(row) {
 }
 
 function canDealerAct(row) {
-  return isDealer.value && ['PENDING', 'COUNTERED'].includes(row.status)
+  return isDealer.value && row.status === 'PENDING'
 }
 
 onMounted(load)

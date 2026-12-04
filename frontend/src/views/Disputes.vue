@@ -22,43 +22,55 @@ const submitting = ref(false)
 const evidenceForm = ref({ type: 'REMARK', refId: null, remark: '' })
 const resolveForm = ref({ result: 'SUPPORTED', conclusion: '' })
 
-const isArbitrator = computed(() => auth.role === 'ARBITRATOR')
+const isArbitrator = computed(() => ['ARBITRATOR', 'ADMIN'].includes(auth.role))
+const canHandle = computed(() => auth.role === 'ADMIN' || (isArbitrator.value &&
+  (!detail.value?.dispute.arbitratorId || detail.value.dispute.arbitratorId === auth.user?.userId)))
 const isApplicant = computed(() => detail.value?.dispute?.applicantId === auth.user?.userId)
 const canClose = computed(() => {
   if (!detail.value) return false
   if (!['OPEN', 'ARBITRATING'].includes(detail.value.dispute.status)) return false
-  return isArbitrator.value || isApplicant.value
+  return canHandle.value || isApplicant.value
 })
 const canAddEvidence = computed(() => {
   if (!detail.value) return false
   if (['RESOLVED', 'CLOSED'].includes(detail.value.dispute.status)) return false
-  return isArbitrator.value || detail.value.dispute.applicantId === auth.user?.userId
+  return canHandle.value || isApplicant.value
 })
 
+let listRequest = 0
 async function load() {
+  const request = ++listRequest
   loading.value = true
   try {
-    rows.value = await listDisputes({ status: statusFilter.value })
+    const result = await listDisputes({ status: statusFilter.value })
+    if (request === listRequest) rows.value = result
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
+let detailRequest = 0
 async function openDetail(row) {
+  const request = ++detailRequest
+  attachments.value = []
   drawerVisible.value = true
   detail.value = null
   const data = await getDispute(row.id)
+  if (request !== detailRequest) return
   detail.value = data
   evidenceForm.value = { type: 'REMARK', refId: null, remark: '' }
   resolveForm.value = { result: 'SUPPORTED', conclusion: '' }
-  if (isArbitrator.value || data.dispute.applicantId === auth.user?.userId) {
-    attachments.value = await listAttachments(data.dispute.orderId)
+  if (canAddEvidence.value) {
+    const files = await listAttachments(data.dispute.orderId)
+    if (request === detailRequest) attachments.value = files
   }
 }
 
 async function refreshDetail() {
   if (detail.value) {
-    detail.value = await getDispute(detail.value.dispute.id)
+    const request = detailRequest
+    const data = await getDispute(detail.value.dispute.id)
+    if (request === detailRequest) detail.value = data
   }
 }
 
@@ -86,7 +98,8 @@ async function submitEvidence() {
 }
 
 async function doClose() {
-  const withdraw = !isArbitrator.value
+  const id = detail.value.dispute.id
+  const withdraw = isApplicant.value
   try {
     await ElMessageBox.confirm(
       withdraw ? '确认撤回该纠纷申请？撤回后案件将关闭。' : '确认关闭该纠纷案件？关闭后将不能再补充材料或裁决。',
@@ -96,7 +109,7 @@ async function doClose() {
   } catch {
     return
   }
-  await closeDispute(detail.value.dispute.id)
+  await closeDispute(id)
   ElMessage.success(withdraw ? '已撤回纠纷申请' : '案件已关闭')
   await refreshDetail()
   load()
@@ -225,7 +238,7 @@ onMounted(load)
 
         <div v-if="canClose" class="section">
           <el-button type="danger" plain @click="doClose">
-            {{ isArbitrator ? '关闭案件' : '撤回申请' }}
+            {{ isApplicant ? '撤回申请' : '关闭案件' }}
           </el-button>
         </div>
 
@@ -258,7 +271,7 @@ onMounted(load)
           </div>
         </div>
 
-        <div v-if="isArbitrator && ['OPEN', 'ARBITRATING'].includes(detail.dispute.status)" class="section">
+        <div v-if="isArbitrator && detail.dispute.status === 'ARBITRATING' && detail.dispute.arbitratorId === auth.user?.userId" class="section">
           <div class="section-title">裁决</div>
           <el-radio-group v-model="resolveForm.result" style="margin-bottom: 10px">
             <el-radio-button value="SUPPORTED">支持申请人</el-radio-button>

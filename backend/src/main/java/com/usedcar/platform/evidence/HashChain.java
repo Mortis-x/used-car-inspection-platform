@@ -83,6 +83,9 @@ public final class HashChain {
                 return ChainVerification.fail(node.seqNo(),
                         "前序指纹断裂，期望 " + expectedPrev + "，实际 " + node.prevHash());
             }
+            if (node.reportHash() == null || node.reportHash().length() != 64 || node.issuedAt() == null) {
+                return ChainVerification.fail(node.seqNo(), "存证指纹或出具时间无效");
+            }
             String recomputed = recordHash(node.prevHash(), node.reportHash(), node.issuedAt());
             if (!recomputed.equals(node.recordHash())) {
                 return ChainVerification.fail(node.seqNo(),

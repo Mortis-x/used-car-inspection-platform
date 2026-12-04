@@ -20,6 +20,7 @@ public class OrderRow {
     private String status;
     private String remark;
     private String withdrawReason;
+    private boolean resumable;
     private LocalDateTime submittedAt;
     private LocalDateTime issuedAt;
     private LocalDateTime createdAt;

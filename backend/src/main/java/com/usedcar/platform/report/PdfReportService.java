@@ -7,6 +7,7 @@ import com.google.zxing.client.j2se.MatrixToImageWriter;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 import com.usedcar.platform.common.BizException;
+import com.usedcar.platform.evidence.Canonicalizer;
 import com.usedcar.platform.evidence.EvidenceChainMapper;
 import com.usedcar.platform.evidence.EvidenceChainRecord;
 import com.usedcar.platform.inspection.InspectionItem;
@@ -68,10 +69,7 @@ public class PdfReportService {
             throw new BizException(404, "报告不存在");
         }
         Vehicle vehicle = vehicleMapper.selectById(report.getVehicleId());
-        List<InspectionItem> defects = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
-                .eq(InspectionItem::getOrderId, report.getOrderId())
-                .gt(InspectionItem::getDefectLevel, 0)
-                .orderByAsc(InspectionItem::getSort));
+        List<String> defects = defectLines(report);
         EvidenceChainRecord chain = chainMapper.selectOne(Wrappers.<EvidenceChainRecord>lambdaQuery()
                 .eq(EvidenceChainRecord::getReportNo, reportNo)
                 .last("limit 1"));
@@ -81,6 +79,7 @@ public class PdfReportService {
             doc.addPage(page);
             PDFont font = loadFont(doc);
 
+            int printed = 0;
             try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
                 float left = 56;
                 float y = 780;
@@ -113,24 +112,20 @@ public class PdfReportService {
                         + money(report.getPriceLow()) + " ~ " + money(report.getPriceHigh()));
                 y -= 34;
 
-                line(cs, font, 12, left, y, "缺陷清单");
+                line(cs, font, 12, left, y, "缺陷清单（共 " + defects.size() + " 项）");
                 y -= 20;
                 if (defects.isEmpty()) {
                     line(cs, font, 10, left + 8, y, "未发现缺陷");
                     y -= 16;
-                } else {
-                    int index = 1;
-                    for (InspectionItem item : defects) {
-                        String text = index + ". " + safe(item.getItemName())
-                                + "    " + levelText(item.getDefectLevel())
-                                + "    扣 " + (item.getDefectDeduct() == null ? 0 : item.getDefectDeduct()) + " 分";
-                        line(cs, font, 9, left + 8, y, text);
-                        y -= 15;
-                        index++;
-                        if (y < 300) {
-                            break;
-                        }
-                    }
+                }
+                while (printed < defects.size() && y >= 310) {
+                    line(cs, font, 9, left + 8, y, (printed + 1) + ". " + defects.get(printed));
+                    printed++;
+                    y -= 15;
+                }
+                if (printed < defects.size()) {
+                    line(cs, font, 9, left + 8, y, "其余缺陷详见续页");
+                    y -= 15;
                 }
                 y -= 12;
 
@@ -151,9 +146,37 @@ public class PdfReportService {
                 line(cs, font, 8, left, 60, "本报告仅证明内容与出具时一致，不构成对车况的口头担保。");
             }
 
+            while (printed < defects.size()) {
+                PDPage continuation = new PDPage(PDRectangle.A4);
+                doc.addPage(continuation);
+                try (PDPageContentStream cs = new PDPageContentStream(doc, continuation)) {
+                    line(cs, font, 14, 56, 780, "缺陷清单（续）");
+                    line(cs, font, 10, 56, 758, report.getReportNo() + "    第 " + doc.getNumberOfPages() + " 页");
+                    for (int y = 730; y >= 60 && printed < defects.size(); y -= 15) {
+                        line(cs, font, 9, 64, y, (printed + 1) + ". " + defects.get(printed));
+                        printed++;
+                    }
+                }
+            }
             doc.save(out);
             return out.toByteArray();
         }
+    }
+
+    private List<String> defectLines(InspectionReport report) {
+        if ("SUPERSEDED".equals(report.getStatus())) {
+            return Canonicalizer.readDefects(report.getCanonicalJson()).stream()
+                    .map(d -> defectLine(d.itemCode(), d.defectLevel(), d.deduct())).toList();
+        }
+        return itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
+                        .eq(InspectionItem::getOrderId, report.getOrderId())
+                        .gt(InspectionItem::getDefectLevel, 0)
+                        .orderByAsc(InspectionItem::getSort)).stream()
+                .map(item -> defectLine(item.getItemName(), item.getDefectLevel(), item.getDefectDeduct())).toList();
+    }
+
+    private String defectLine(String name, Integer level, Integer deduct) {
+        return safe(name) + "    " + levelText(level) + "    扣 " + (deduct == null ? 0 : deduct) + " 分";
     }
 
     private PDFont loadFont(PDDocument doc) {

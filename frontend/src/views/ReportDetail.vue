@@ -18,8 +18,13 @@ const reportNo = route.params.reportNo
 const loading = ref(true)
 const detail = ref(null)
 const verification = ref(null)
+const verifying = ref(false)
+const verifyUnavailable = ref(false)
+const submittingOffer = ref(false)
+const offerLabels = { PENDING: '已出价，等待车商响应', COUNTERED: '车商已还价', ACCEPTED: '已成交' }
 
 const correctionVisible = ref(false)
+const submittingCorrection = ref(false)
 const correctionReason = ref('')
 const correctionRows = ref([])
 let originalItems = []
@@ -32,20 +37,30 @@ const intentionVisible = ref(false)
 const intentionForm = ref({ price: null, message: '' })
 
 const disputeVisible = ref(false)
+const submittingDispute = ref(false)
 const disputeForm = ref({ reason: '', description: '' })
 
 const canCorrect = computed(() =>
-  report.value?.status === 'ACTIVE' && ['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role))
+  report.value?.status === 'ACTIVE' && (['OPERATOR', 'ADMIN'].includes(auth.role)
+    || (auth.role === 'INSPECTOR' && detail.value.order?.inspectorId === auth.user?.userId)))
 
 const report = computed(() => detail.value?.report)
 const vehicle = computed(() => detail.value?.vehicle)
 
 const statusMeta = computed(() => ({
   DRAFT: { text: '待复核', type: 'warning' },
-  ACTIVE: { text: '已生效', type: 'success' },
+  ACTIVE: { text: '报告已出具', type: 'info' },
   VOID: { text: '已作废', type: 'danger' },
   SUPERSEDED: { text: '已归档', type: 'info' }
 })[report.value?.status] || { text: '未知', type: 'info' })
+
+const canVerify = computed(() => ['ACTIVE', 'SUPERSEDED'].includes(report.value?.status))
+const verificationLabel = computed(() => {
+  if (verifying.value) return '验真中'
+  if (verifyUnavailable.value) return '验真请求失败'
+  if (!verification.value) return '本次尚未验真'
+  return verification.value.valid ? '验真通过' : '验真未通过'
+})
 
 const categoryRows = computed(() => {
   if (!detail.value) return []
@@ -84,9 +99,20 @@ async function load() {
 }
 
 async function doVerify() {
-  verification.value = await verifyReport(reportNo)
+  if (!canVerify.value || verifying.value) return
+  verifying.value = true
+  verifyUnavailable.value = false
+  verification.value = null
+  try {
+    verification.value = await verifyReport(reportNo)
+  } catch {
+    verifyUnavailable.value = true
+    return
+  } finally {
+    verifying.value = false
+  }
   if (verification.value.valid) {
-    ElMessage.success('验真通过：报告内容与存证链一致')
+    ElMessage.success(verification.value.message)
   } else {
     ElMessage.error(verification.value.message)
   }
@@ -100,7 +126,10 @@ async function downloadPdf() {
   try {
     const blob = await downloadReportPdf(reportNo)
     const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
-    window.open(url, '_blank')
+    const link = document.createElement('a')
+    link.href = url
+    link.download = reportNo + '.pdf'
+    link.click()
     setTimeout(() => URL.revokeObjectURL(url), 30000)
   } catch (e) {
     ElMessage.error('PDF 生成失败，请稍后重试')
@@ -138,29 +167,42 @@ async function submitIntention() {
     ElMessage.warning('请填写出价金额')
     return
   }
-  await createIntention({
-    reportNo,
-    offerPrice: Math.round(Number(intentionForm.value.price) * 100),
-    message: intentionForm.value.message
-  })
+  if (submittingOffer.value || detail.value.buyerOfferStatus) return
+  submittingOffer.value = true
+  try {
+    const intention = await createIntention({
+      reportNo,
+      offerPrice: Math.round(Number(intentionForm.value.price) * 100),
+      message: intentionForm.value.message
+    })
+    detail.value.buyerOfferStatus = intention.status
+  } finally {
+    submittingOffer.value = false
+  }
   ElMessage.success('出价已提交，等待车商响应')
   intentionVisible.value = false
   intentionForm.value = { price: null, message: '' }
 }
 
 async function submitDispute() {
+  if (submittingDispute.value) return
   if (!disputeForm.value.reason.trim()) {
     ElMessage.warning('请填写争议事由')
     return
   }
-  await createDispute({
-    reportNo,
-    reason: disputeForm.value.reason,
-    description: disputeForm.value.description
-  })
-  ElMessage.success('纠纷已发起，报告与存证已自动纳入材料包')
-  disputeVisible.value = false
-  disputeForm.value = { reason: '', description: '' }
+  submittingDispute.value = true
+  try {
+    await createDispute({
+      reportNo,
+      reason: disputeForm.value.reason,
+      description: disputeForm.value.description
+    })
+    ElMessage.success('纠纷已发起，报告与存证已自动纳入材料包')
+    disputeVisible.value = false
+    disputeForm.value = { reason: '', description: '' }
+  } finally {
+    submittingDispute.value = false
+  }
 }
 
 function openCorrection() {
@@ -198,7 +240,14 @@ async function submitCorrectionForm() {
     ElMessage.warning('没有检测到修改内容')
     return
   }
-  await submitCorrection(reportNo, { reason: correctionReason.value, items: changed })
+  if (submittingCorrection.value || detail.value.correctionPending) return
+  submittingCorrection.value = true
+  try {
+    await submitCorrection(reportNo, { reason: correctionReason.value, items: changed })
+    detail.value.correctionPending = true
+  } finally {
+    submittingCorrection.value = false
+  }
   ElMessage.success('更正申请已提交，等待平台运营员复核')
   correctionVisible.value = false
 }
@@ -211,28 +260,36 @@ onMounted(load)
     <div class="toolbar no-print">
       <el-button link @click="router.back()">← 返回</el-button>
       <div class="actions">
-        <el-button v-if="report?.status === 'ACTIVE' && auth.role === 'BUYER'" type="success" @click="intentionVisible = true">
-          我要出价
+        <el-button v-if="report?.status === 'ACTIVE' && auth.role === 'BUYER'" :disabled="!!detail.buyerOfferStatus" type="success" @click="intentionVisible = true">
+          {{ offerLabels[detail.buyerOfferStatus] || '我要出价' }}
         </el-button>
         <el-button
           v-if="report?.status === 'ACTIVE' && ['BUYER', 'DEALER'].includes(auth.role)"
           @click="disputeVisible = true"
         >发起纠纷</el-button>
-        <el-button v-if="canCorrect" @click="openCorrection">申请更正</el-button>
+        <el-button v-if="canCorrect" :disabled="detail.correctionPending" @click="openCorrection">
+          {{ detail.correctionPending ? '更正待审批' : '申请更正' }}
+        </el-button>
         <el-button @click="openQr">二维码</el-button>
-        <el-button @click="doVerify">验真</el-button>
+        <el-button v-if="canVerify" :loading="verifying" @click="doVerify">验真</el-button>
         <el-button type="success" plain @click="downloadPdf">下载 PDF</el-button>
         <el-button type="primary" @click="print">打印报告</el-button>
       </div>
     </div>
 
     <template v-if="detail">
+      <el-alert v-if="detail.correctionOpinion && !detail.correctionPending" class="no-print"
+        title="上次更正申请已驳回" :description="detail.correctionOpinion" type="warning" :closable="false" />
       <div class="header-card">
         <div class="title">
           <h2>车辆检测报告</h2>
           <span class="report-no">{{ report.reportNo }}</span>
           <el-tag size="small" effect="dark" type="info">v{{ report.version }}</el-tag>
           <el-tag :type="statusMeta.type" size="small">{{ statusMeta.text }}</el-tag>
+          <el-tag v-if="canVerify" size="small" aria-live="polite"
+            :type="verification ? (verification.valid ? 'success' : 'danger') : (verifyUnavailable ? 'warning' : 'info')">
+            {{ verificationLabel }}
+          </el-tag>
         </div>
         <div class="grade-block">
           <div class="grade">{{ report.grade }}</div>
@@ -256,13 +313,14 @@ onMounted(load)
         <div class="info-card highlight">
           <div class="card-title">估价区间</div>
           <div class="price">{{ priceText }}</div>
-          <div class="price-tip">按车况系数与基准价模型测算，仅供交易参考</div>
+          <div class="price-tip">基准价 120,000 元 × 综合得分 {{ report.totalScore }}/100，得到参考价 {{ (120000 * report.totalScore / 100).toLocaleString('zh-CN') }} 元。上下浮动 8%，两端向下取整到 10 元。</div>
         </div>
       </div>
 
       <div class="info-card">
         <div class="card-title">六大项得分</div>
-        <el-table :data="categoryRows" size="small">
+        <div v-if="report.status === 'SUPERSEDED' && !detail.items.length" class="empty-hint">此归档版本仅保存了总分和缺陷摘要。</div>
+        <el-table v-else :data="categoryRows" size="small">
           <el-table-column prop="label" label="检测大类" width="140" />
           <el-table-column prop="categoryScore" label="得分" width="90" />
           <el-table-column label="检测项">
@@ -303,10 +361,10 @@ onMounted(load)
 
       <div class="info-card evidence">
         <div class="card-title">存证信息</div>
-        <template v-if="report.canonicalJson">
+        <template v-if="canVerify">
           <div class="chain-row">
-            <span class="label">报告指纹</span>
-            <code>{{ verification?.recordHash || '点击「验真」查询链上指纹' }}</code>
+            <span class="label">存证记录指纹</span>
+            <code>{{ verification?.recordHash || (verification ? '未取得' : '点击「验真」查询链上指纹') }}</code>
           </div>
           <div class="chain-row">
             <span class="label">链上序号</span>
@@ -319,8 +377,13 @@ onMounted(load)
             </el-tag>
             <span class="verify-msg">{{ verification.message }}</span>
           </div>
+          <el-table v-if="verification?.diffs?.length" :data="verification.diffs" size="small">
+            <el-table-column prop="field" label="差异字段" />
+            <el-table-column prop="stored" label="出具时的值" />
+            <el-table-column prop="current" label="当前值" />
+          </el-table>
         </template>
-        <div v-else class="empty-hint">报告尚未生效，复核通过后将写入哈希链存证</div>
+        <div v-else class="empty-hint">{{ report.status === 'DRAFT' ? '报告待复核，通过后将生成存证。' : '此状态的报告无法验真。' }}</div>
       </div>
 
       <el-drawer v-model="correctionVisible" title="申请报告更正" size="720px">
@@ -362,7 +425,7 @@ onMounted(load)
 
         <template #footer>
           <el-button @click="correctionVisible = false">取消</el-button>
-          <el-button type="primary" @click="submitCorrectionForm">提交复核</el-button>
+          <el-button type="primary" :loading="submittingCorrection" @click="submitCorrectionForm">提交复核</el-button>
         </template>
       </el-drawer>
 
@@ -385,14 +448,14 @@ onMounted(load)
         </el-form>
         <template #footer>
           <el-button @click="intentionVisible = false">取消</el-button>
-          <el-button type="primary" @click="submitIntention">提交出价</el-button>
+          <el-button type="primary" :loading="submittingOffer" @click="submitIntention">提交出价</el-button>
         </template>
       </el-dialog>
 
       <el-dialog v-model="disputeVisible" title="发起纠纷举证" width="460px">
         <el-form label-width="90px">
           <el-form-item label="争议事由">
-            <el-input v-model="disputeForm.reason" placeholder="例如：实车里程与报告不符" />
+            <el-input v-model="disputeForm.reason" maxlength="200" show-word-limit placeholder="例如：实车里程与报告不符" />
           </el-form-item>
           <el-form-item label="补充描述">
             <el-input v-model="disputeForm.description" type="textarea" :rows="4" placeholder="描述具体情况与诉求" />
@@ -401,7 +464,7 @@ onMounted(load)
         <div class="dispute-tip">提交后系统会自动把报告与存证链记录纳入材料包，可在「纠纷举证」中补充附件与说明。</div>
         <template #footer>
           <el-button @click="disputeVisible = false">取消</el-button>
-          <el-button type="primary" @click="submitDispute">提交纠纷</el-button>
+          <el-button type="primary" :loading="submittingDispute" @click="submitDispute">提交纠纷</el-button>
         </template>
       </el-dialog>
     </template>
@@ -434,6 +497,7 @@ onMounted(load)
 
 .title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }

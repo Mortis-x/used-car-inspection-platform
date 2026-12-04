@@ -4,8 +4,7 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * 参与存证的报告结构化快照。
- * 注意：这里只放纳入指纹的字段，展示用字段（如照片、备注）不进入快照。
+ * 历史 v1 摘要，也是 v2 完整快照的摘要部分。
  */
 public record ReportSnapshot(
         String reportNo,

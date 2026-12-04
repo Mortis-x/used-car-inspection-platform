@@ -12,6 +12,24 @@ import java.util.List;
 
 @Mapper
 public interface OrderQueryMapper {
+    // 旧单也从最后一次撤回记录确认操作人；已有草稿、已出报告的单据不能重新录入。
+    String RESUMABLE = """
+            case when o.status = 'WITHDRAWN' then
+                coalesce((select a.role = 'INSPECTOR' and a.user_id = o.inspector_id
+                          from audit_log a where a.biz_type = 'ORDER' and a.biz_id = o.id
+                            and a.action = 'WITHDRAW' order by a.id desc limit 1), 0)
+                and not exists (select 1 from inspection_report r0 where r0.order_id = o.id and r0.status != 'VOID')
+            else 0 end
+            """;
+
+    @Select("""
+            select opinion from approval_task where order_id = #{id} and biz_type = 'REPORT'
+            order by id desc limit 1
+            """)
+    String latestReportOpinion(@Param("id") Long id);
+
+    @Select("select " + RESUMABLE + " from inspection_order o where o.id = #{id}")
+    boolean inspectorCanResume(@Param("id") Long id);
 
     @Select("""
             <script>
@@ -19,7 +37,9 @@ public interface OrderQueryMapper {
                    o.status, o.remark, o.withdraw_reason, o.submitted_at, o.issued_at, o.created_at,
                    v.brand, v.model, v.plate_no, v.vin,
                    u.real_name as inspector_name,
-                   r.report_no
+                   r.report_no,
+            """ + RESUMABLE + """
+                   as resumable
             from inspection_order o
             join vehicle v on v.id = o.vehicle_id
             left join sys_user u on u.id = o.inspector_id
@@ -56,7 +76,9 @@ public interface OrderQueryMapper {
                    o.status, o.remark, o.withdraw_reason, o.submitted_at, o.issued_at, o.created_at,
                    v.brand, v.model, v.plate_no, v.vin,
                    u.real_name as inspector_name,
-                   r.report_no
+                   r.report_no,
+            """ + RESUMABLE + """
+                   as resumable
             from inspection_order o
             join vehicle v on v.id = o.vehicle_id
             left join sys_user u on u.id = o.inspector_id
