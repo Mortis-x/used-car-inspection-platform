@@ -27,6 +27,9 @@ public class Attachment {
     /** 原图 SHA-256，用于附件层校验 */
     private String originHash;
 
+    /** 对象存储中实际文件内容的 SHA-256 */
+    private String objectHash;
+
     private String contentType;
 
     private Long fileSize;

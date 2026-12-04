@@ -1,6 +1,7 @@
 package com.usedcar.platform.storage;
 
 import io.minio.BucketExistsArgs;
+import io.minio.GetObjectArgs;
 import io.minio.GetPresignedObjectUrlArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
@@ -50,6 +51,20 @@ public class ObjectStorageService {
                     .build());
         } catch (Exception e) {
             throw new IllegalStateException("上传对象存储失败: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 读取对象内容，用于附件指纹校验。
+     */
+    public byte[] download(String objectName) {
+        try (java.io.InputStream in = minioClient.getObject(GetObjectArgs.builder()
+                .bucket(bucket)
+                .object(objectName)
+                .build())) {
+            return in.readAllBytes();
+        } catch (Exception e) {
+            throw new IllegalStateException("读取对象存储失败: " + e.getMessage(), e);
         }
     }
 

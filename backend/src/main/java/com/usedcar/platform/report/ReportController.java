@@ -6,6 +6,9 @@ import com.usedcar.platform.report.dto.CorrectionRequest;
 import com.usedcar.platform.report.dto.ReportBundle;
 import com.usedcar.platform.report.dto.ReportDetail;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -14,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.io.IOException;
 import java.util.List;
 
 @RestController
@@ -21,9 +25,11 @@ import java.util.List;
 public class ReportController {
 
     private final ReportService reportService;
+    private final PdfReportService pdfReportService;
 
-    public ReportController(ReportService reportService) {
+    public ReportController(ReportService reportService, PdfReportService pdfReportService) {
         this.reportService = reportService;
+        this.pdfReportService = pdfReportService;
     }
 
     @PostMapping("/orders/{orderId}/generate")
@@ -38,6 +44,15 @@ public class ReportController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String grade) {
         return ApiResponse.ok(reportService.market(keyword, grade));
+    }
+
+    @GetMapping("/{reportNo}/pdf")
+    public ResponseEntity<byte[]> pdf(@PathVariable String reportNo) throws IOException {
+        byte[] bytes = pdfReportService.render(reportNo);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=" + reportNo + ".pdf")
+                .contentType(MediaType.APPLICATION_PDF)
+                .body(bytes);
     }
 
     @GetMapping("/{reportNo}")
