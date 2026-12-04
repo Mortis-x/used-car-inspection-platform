@@ -5,6 +5,9 @@ import com.usedcar.platform.auth.Role;
 import com.usedcar.platform.auth.UserPrincipal;
 import com.usedcar.platform.common.ApiResponse;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.beans.factory.annotation.Value;
+
+import java.time.LocalDateTime;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -18,6 +21,11 @@ import java.util.Map;
 public class DashboardController {
 
     private final JdbcTemplate jdbcTemplate;
+
+    @Value("${app.workflow.review-hours:48}")
+    private long reviewHours;
+    @Value("${app.workflow.dispute-hours:72}")
+    private long disputeHours;
 
     public DashboardController(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
@@ -35,7 +43,9 @@ public class DashboardController {
             long myVehicles,
             long todayVerifies,
             long myDisputes,
-            long dealerIntentions
+            long dealerIntentions,
+            long overdueApprovals,
+            long overdueDisputes
     ) {
     }
 
@@ -67,6 +77,16 @@ public class DashboardController {
                 WHERE i.status = 'PENDING' AND (v.dealer_id = ? OR v.dealer_id IS NULL)
                 """, principal.id());
 
+        LocalDateTime now = LocalDateTime.now();
+        long overdueApprovals = principal.hasRole("OPERATOR", "ADMIN")
+                ? count("SELECT COUNT(*) FROM approval_task WHERE status = 'PENDING' AND apply_time <= ?",
+                        now.minusHours(reviewHours)) : 0;
+        long overdueDisputes = principal.hasRole("ARBITRATOR", "OPERATOR", "ADMIN")
+                ? count("""
+                        SELECT COUNT(*) FROM dispute_case
+                        WHERE status IN ('OPEN','ARBITRATING') AND updated_at <= ?
+                        """, now.minusHours(disputeHours)) : 0;
+
         return ApiResponse.ok(new DashboardSummary(
                 orderStatus.getOrDefault("PENDING", 0L),
                 orderStatus.getOrDefault("INSPECTING", 0L),
@@ -79,7 +99,9 @@ public class DashboardController {
                 myVehicles,
                 todayVerifies,
                 myDisputes,
-                dealerIntentions));
+                dealerIntentions,
+                overdueApprovals,
+                overdueDisputes));
     }
 
     private long count(String sql, Object... args) {

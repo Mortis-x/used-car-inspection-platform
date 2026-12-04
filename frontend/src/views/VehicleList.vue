@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import {
   listVehicles, createVehicle, updateVehicle,
-  listMaintenance, addMaintenance
+  listMaintenance, addMaintenance, importVehicles, setVehicleEnabled
 } from '@/api/vehicle'
 import { listInspections } from '@/api/inspection'
 
@@ -13,7 +13,9 @@ const auth = useAuthStore()
 const loading = ref(false)
 const rows = ref([])
 const total = ref(0)
-const query = reactive({ keyword: '', page: 1, size: 10 })
+const query = reactive({ keyword: '', enabled: undefined, page: 1, size: 10 })
+const importing = ref(false)
+const importInput = ref()
 
 const canEdit = computed(() => ['DEALER', 'INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role))
 const canAddMaintenance = computed(() => ['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role))
@@ -110,8 +112,59 @@ async function saveMaintenance() {
   maintenance.value = await listMaintenance(detail.value.id)
 }
 
-async function removeHint() {
-  await ElMessageBox.alert('车辆档案承担历史检测与举证作用，平台不提供删除功能。', '提示')
+function canSetEnabled(row) {
+  return ['OPERATOR', 'ADMIN'].includes(auth.role) ||
+    (auth.role === 'DEALER' && row.dealerId === auth.user?.userId)
+}
+
+async function changeEnabled(row) {
+  const enabled = !row.enabled
+  const action = enabled ? '启用' : '停用'
+  const { value } = await ElMessageBox.prompt('请输入' + action + '原因', action + '车辆', {
+    inputPattern: /\S+/,
+    inputErrorMessage: '原因不能为空'
+  })
+  await setVehicleEnabled(row.id, { enabled, reason: value.trim() })
+  ElMessage.success('车辆已' + action)
+  await load()
+}
+
+function downloadImportTemplate() {
+  const example = [{
+    vin: 'LSGKB54E0BA123457', plateNo: '沪A12346', brand: '大众', model: '帕萨特',
+    color: '黑色', firstRegDate: '2020-06-15', mileage: 68000, transferCount: 1
+  }]
+  const url = URL.createObjectURL(new Blob([JSON.stringify(example, null, 2)], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = '车辆批量导入模板.json'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+async function uploadImport(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  let entries
+  try {
+    entries = JSON.parse(await file.text())
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > 100) {
+      throw new Error('请输入包含 1 至 100 条车辆档案的 JSON 数组')
+    }
+  } catch (error) {
+    ElMessage.error(error.message)
+    return
+  }
+  importing.value = true
+  try {
+    const imported = await importVehicles(entries)
+    ElMessage.success('已导入 ' + imported.length + ' 辆车辆')
+    query.page = 1
+    await load()
+  } finally {
+    importing.value = false
+  }
 }
 
 const statusType = (status) => ({
@@ -134,11 +187,18 @@ onMounted(load)
           @keyup.enter="query.page = 1; load()"
           @clear="query.page = 1; load()"
         />
+        <el-select v-model="query.enabled" placeholder="全部状态" clearable style="width: 118px"
+          @change="query.page = 1; load()">
+          <el-option label="已启用" :value="true" />
+          <el-option label="已停用" :value="false" />
+        </el-select>
         <el-button type="primary" plain @click="query.page = 1; load()">查询</el-button>
       </div>
       <div>
         <el-button v-if="canEdit" type="primary" @click="openCreate">新建车辆档案</el-button>
-        <el-button plain @click="removeHint">删除说明</el-button>
+        <el-button v-if="canEdit" plain @click="downloadImportTemplate">下载导入模板</el-button>
+        <el-button v-if="canEdit" plain :loading="importing" @click="importInput?.click()">批量导入</el-button>
+        <input ref="importInput" type="file" accept=".json,application/json" hidden @change="uploadImport" />
       </div>
     </div>
 
@@ -150,10 +210,17 @@ onMounted(load)
       </el-table-column>
       <el-table-column prop="mileage" label="表显里程(km)" width="130" />
       <el-table-column prop="transferCount" label="过户次数" width="100" />
-      <el-table-column label="操作" width="180" fixed="right">
+      <el-table-column label="状态" width="95">
+        <template #default="{ row }">
+          <el-tag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '已启用' : '已停用' }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="185" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">档案</el-button>
           <el-button v-if="canEdit" link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button v-if="canSetEnabled(row)" link :type="row.enabled ? 'danger' : 'success'"
+            @click="changeEnabled(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
         </template>
       </el-table-column>
     </el-table>
