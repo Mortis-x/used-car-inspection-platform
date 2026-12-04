@@ -9,6 +9,9 @@ import com.usedcar.platform.inspection.dto.OrderDetail;
 import com.usedcar.platform.inspection.dto.OrderRow;
 import com.usedcar.platform.inspection.dto.WithdrawRequest;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -46,6 +49,23 @@ public class InspectionOrderController {
     @RequireRole({"DEALER", "OPERATOR", "INSPECTOR", "ADMIN"})
     public ApiResponse<InspectionOrder> create(@Valid @RequestBody CreateOrderRequest request) {
         return ApiResponse.ok(orderService.create(request));
+    }
+
+    public record ImportRequest(@NotNull @Size(min = 1, max = 50)
+                                List<@NotNull @Valid CreateOrderRequest> rows) {}
+
+    public record UpdateRequest(@NotNull Long inspectorId, @Size(max = 500) String remark) {}
+
+    @PostMapping("/import")
+    @RequireRole({"DEALER", "OPERATOR", "ADMIN"})
+    public ApiResponse<List<InspectionOrder>> importOrders(@Valid @RequestBody ImportRequest request) {
+        return ApiResponse.ok(orderService.importOrders(request.rows()));
+    }
+
+    @PutMapping("/{id}")
+    @RequireRole({"DEALER", "OPERATOR", "ADMIN"})
+    public ApiResponse<InspectionOrder> updatePending(@PathVariable Long id, @Valid @RequestBody UpdateRequest request) {
+        return ApiResponse.ok(orderService.updatePending(id, request.inspectorId(), request.remark()));
     }
 
     @PostMapping("/{id}/start")

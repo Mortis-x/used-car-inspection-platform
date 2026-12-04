@@ -20,10 +20,6 @@ public class PublicVerifyController {
 
     @GetMapping("/{reportNo}")
     public ApiResponse<PublicVerifyResult> verify(@PathVariable String reportNo, HttpServletRequest request) {
-        String ip = request.getHeader("X-Forwarded-For");
-        if (ip == null || ip.isBlank()) {
-            ip = request.getRemoteAddr();
-        }
-        return ApiResponse.ok(publicVerifyService.verify(reportNo, ip, request.getHeader("User-Agent")));
+        return ApiResponse.ok(publicVerifyService.verify(reportNo, request));
     }
 }

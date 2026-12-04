@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.usedcar.platform.evidence.dto.DefectEntry;
+import com.usedcar.platform.attachment.AttachmentService;
 import com.usedcar.platform.evidence.dto.FieldDiff;
 import com.usedcar.platform.evidence.dto.PublicVerifyResult;
 import com.usedcar.platform.evidence.dto.ReportSnapshot;
@@ -13,7 +14,9 @@ import com.usedcar.platform.report.InspectionReport;
 import com.usedcar.platform.report.InspectionReportMapper;
 import com.usedcar.platform.vehicle.Vehicle;
 import com.usedcar.platform.vehicle.VehicleMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -35,6 +38,7 @@ public class PublicVerifyService {
     private final VerifyRecordMapper verifyRecordMapper;
     private final EvidenceService evidenceService;
     private final Canonicalizer canonicalizer;
+    private final AttachmentService attachmentService;
 
     public PublicVerifyService(InspectionReportMapper reportMapper,
                                VehicleMapper vehicleMapper,
@@ -42,7 +46,7 @@ public class PublicVerifyService {
                                EvidenceChainMapper chainMapper,
                                VerifyRecordMapper verifyRecordMapper,
                                EvidenceService evidenceService,
-                               Canonicalizer canonicalizer) {
+                               Canonicalizer canonicalizer, AttachmentService attachmentService) {
         this.reportMapper = reportMapper;
         this.vehicleMapper = vehicleMapper;
         this.itemMapper = itemMapper;
@@ -50,9 +54,14 @@ public class PublicVerifyService {
         this.verifyRecordMapper = verifyRecordMapper;
         this.evidenceService = evidenceService;
         this.canonicalizer = canonicalizer;
+        this.attachmentService = attachmentService;
     }
 
-    public PublicVerifyResult verify(String reportNo, String ip, String userAgent) {
+    @Transactional
+    public PublicVerifyResult verify(String reportNo, HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        String ip = forwarded == null || forwarded.isBlank() ? request.getRemoteAddr() : forwarded;
+        String userAgent = request.getHeader("User-Agent");
         InspectionReport report = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
                 .eq(InspectionReport::getReportNo, reportNo)
                 .last("limit 1"));
@@ -74,19 +83,52 @@ public class PublicVerifyService {
                     PublicVerifyResultFactory.fail(report, vehicle, "未找到该报告的存证记录"),
                     "FAIL", null);
         }
+        if (report.getCanonicalJson() == null ||
+                !HashChain.sha256Hex(report.getCanonicalJson()).equals(chain.getReportHash())) {
+            return record(reportNo, ip, userAgent,
+                    PublicVerifyResultFactory.fail(report, vehicle, "已保存的报告快照与存证指纹不一致"),
+                    "FAIL", null);
+        }
         if (!evidenceService.verifyAll().valid()) {
             return record(reportNo, ip, userAgent,
                     PublicVerifyResultFactory.fail(report, vehicle, "存证链完整性校验未通过"),
                     "FAIL", null);
         }
 
-        List<DefectEntry> defects = defectsOf(report.getOrderId());
+        if (vehicle == null || report.getIssuedAt() == null) {
+            return record(reportNo, ip, userAgent,
+                    PublicVerifyResultFactory.fail(report, vehicle, "签发数据缺失，无法验真"), "FAIL", null);
+        }
+        var items = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
+                .eq(InspectionItem::getOrderId, report.getOrderId())
+                .orderByAsc(InspectionItem::getSort));
+        List<DefectEntry> defects = defectsOf(items);
         ReportSnapshot current = new ReportSnapshot(
                 report.getReportNo(), vehicle.getVin(), vehicle.getMileage(),
                 report.getTotalScore(), report.getGrade(), defects,
                 report.getPriceLow(), report.getPriceHigh(),
                 report.getIssuedAt().atZone(ZoneId.systemDefault()).toInstant());
+        var stored = canonicalizer.readSnapshot(report.getCanonicalJson());
         String currentCanonical = canonicalizer.canonicalize(current);
+        if (stored.path("snapshotVersion").asInt() == 2) {
+            String canonical = canonicalizer.canonicalizeReport(current, report, vehicle, items,
+                    attachmentService.recordsForOrder(report.getOrderId()));
+            var live = canonicalizer.readSnapshot(canonical);
+            if ("SUPERSEDED".equals(report.getStatus())) {
+                if (!chainMapper.hasSignedSuccessor(report.getOrderId(), report.getVersion(), chain.getSeqNo())) {
+                    return record(reportNo, ip, userAgent, PublicVerifyResultFactory.fail(
+                            report, vehicle, "报告状态为已归档，但没有对应的已签发后续版本"), "FAIL", null);
+                }
+                // Later approved revisions change the shared vehicle and item records.
+                for (String field : List.of("vin", "mileage", "defects", "plateNo", "brand", "model",
+                        "color", "firstRegDate", "transferCount", "inspectionItems")) {
+                    live.set(field, stored.get(field));
+                }
+                canonicalizer.restoreVehicle(vehicle, stored);
+                defects = defectsOf(canonicalizer.readItems(stored));
+            }
+            currentCanonical = live.toString();
+        }
         String currentHash = HashChain.sha256Hex(currentCanonical);
 
         if (currentHash.equals(chain.getReportHash())) {
@@ -131,11 +173,20 @@ public class PublicVerifyService {
         try {
             JsonNode stored = MAPPER.readTree(storedJson);
             JsonNode current = MAPPER.readTree(currentJson);
-            String[] fields = {"reportNo", "vin", "mileage", "totalScore", "grade", "priceLow", "priceHigh", "issuedAt", "defects"};
-            for (String field : fields) {
+            var fields = stored.fieldNames();
+            while (fields.hasNext()) {
+                String field = fields.next();
+                if ("inspectionItems".equals(field)) {
+                    diffItems(stored.get(field), current.get(field), diffs);
+                    continue;
+                }
                 String storedValue = text(stored.get(field));
                 String currentValue = text(current.get(field));
                 if (!storedValue.equals(currentValue)) {
+                    if ("plateNo".equals(field)) {
+                        storedValue = PublicVerifyResultFactory.maskPlate(storedValue);
+                        currentValue = PublicVerifyResultFactory.maskPlate(currentValue);
+                    }
                     diffs.add(new FieldDiff(labelOf(field), storedValue, currentValue));
                 }
             }
@@ -143,6 +194,27 @@ public class PublicVerifyService {
             diffs.add(new FieldDiff("canonical", "解析失败", e.getMessage()));
         }
         return diffs;
+    }
+
+    private void diffItems(JsonNode stored, JsonNode current, List<FieldDiff> diffs) {
+        Map<Long, JsonNode> remaining = new LinkedHashMap<>();
+        current.forEach(item -> remaining.put(item.path("id").asLong(), item));
+        for (JsonNode oldItem : stored) {
+            JsonNode newItem = remaining.remove(oldItem.path("id").asLong());
+            String prefix = oldItem.path("itemCode").asText() + " ";
+            if (newItem == null) {
+                diffs.add(new FieldDiff(prefix + "检测项", oldItem.path("itemName").asText(), "已缺失"));
+                continue;
+            }
+            oldItem.fields().forEachRemaining(entry -> {
+                if (!entry.getValue().equals(newItem.get(entry.getKey()))) {
+                    diffs.add(new FieldDiff(prefix + labelOf(entry.getKey()),
+                            text(entry.getValue()), text(newItem.get(entry.getKey()))));
+                }
+            });
+        }
+        remaining.values().forEach(item -> diffs.add(
+                new FieldDiff("新增检测项", "", item.path("itemCode").asText())));
     }
 
     private String text(JsonNode node) {
@@ -163,17 +235,35 @@ public class PublicVerifyService {
         labels.put("priceHigh", "估价上限");
         labels.put("issuedAt", "出具时间");
         labels.put("defects", "缺陷明细");
+        labels.put("attachments", "检测附件元数据与指纹");
+        labels.put("version", "报告版本");
+        labels.put("orderId", "关联检测单");
+        labels.put("vehicleId", "关联车辆");
+        labels.put("plateNo", "车牌");
+        labels.put("brand", "品牌");
+        labels.put("model", "车型");
+        labels.put("color", "颜色");
+        labels.put("firstRegDate", "首次登记日期");
+        labels.put("transferCount", "过户次数");
+        labels.put("score", "检测项分数");
+        labels.put("category", "检测分类");
+        labels.put("itemName", "检测项名称");
+        labels.put("itemCode", "检测项编号");
+        labels.put("weight", "权重");
+        labels.put("defectLevel", "缺陷等级");
+        labels.put("defectDeduct", "缺陷扣分");
+        labels.put("remark", "检测说明");
+        labels.put("sort", "显示顺序");
         return labels.getOrDefault(field, field);
     }
 
-    private List<DefectEntry> defectsOf(Long orderId) {
-        List<InspectionItem> items = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
-                .eq(InspectionItem::getOrderId, orderId)
-                .gt(InspectionItem::getDefectLevel, 0)
-                .orderByAsc(InspectionItem::getSort));
+    private List<DefectEntry> defectsOf(List<InspectionItem> items) {
         List<DefectEntry> defects = new ArrayList<>();
         for (InspectionItem item : items) {
             int level = item.getDefectLevel() == null ? 0 : item.getDefectLevel();
+            if (level <= 0) {
+                continue;
+            }
             Integer deduct = item.getDefectDeduct() != null ? item.getDefectDeduct() : LEVEL_DEDUCT[level];
             defects.add(new DefectEntry(item.getItemCode(), level, deduct));
         }

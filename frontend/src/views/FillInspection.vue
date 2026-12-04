@@ -1,6 +1,6 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getInspection, submitInspection } from '@/api/inspection'
 import { updateInspectionItem } from '@/api/inspectionItem'
@@ -27,8 +27,10 @@ const selectedId = ref(null)
 const attachments = ref([])
 const saveHint = ref('')
 const submitting = ref(false)
+const pendingSaves = reactive(new Map())
 
 let saveTimer = null
+let saveRequest = null
 let pollTimer = null
 
 const selected = computed(() => items.value.find((item) => item.id === selectedId.value) || null)
@@ -40,18 +42,29 @@ const groups = computed(() => {
       map[item.category] = { category: item.category, label: categoryLabels[item.category] || item.category, items: [], filled: 0 }
     }
     map[item.category].items.push(item)
-    if (isDone(item)) map[item.category].filled++
+    if (isSavedComplete(item)) map[item.category].filled++
   }
   return Object.values(map)
 })
 
-const filledCount = computed(() => items.value.filter(isDone).length)
+const incompleteItems = computed(() => items.value.filter(item => !isDone(item)))
+const filledCount = computed(() => items.value.filter(isSavedComplete).length)
 const totalCount = computed(() => items.value.length)
 const percent = computed(() => totalCount.value ? Math.round(filledCount.value / totalCount.value * 100) : 0)
 const pendingAttachments = computed(() => attachments.value.some((a) => ['PENDING', 'PROCESSING'].includes(a.status)))
 
 function isDone(item) {
   return item.score != null && item.defectLevel != null
+}
+
+function isSavedComplete(item) {
+  return isDone(item) && !pendingSaves.has(item.id)
+}
+
+async function focusItem(id) {
+  selectedId.value = id
+  await nextTick()
+  document.getElementById('inspection-item-' + id)?.scrollIntoView({ block: 'nearest' })
 }
 
 async function load() {
@@ -62,7 +75,7 @@ async function load() {
     vehicle.value = detail.vehicle
     items.value = detail.items
     if (!selectedId.value) {
-      selectedId.value = items.value[0]?.id || null
+      selectedId.value = incompleteItems.value[0]?.id ?? items.value[0]?.id ?? null
     }
     await refreshAttachments()
   } finally {
@@ -75,24 +88,47 @@ function selectItem(item) {
 }
 
 function scheduleSave() {
+  const item = selected.value
+  if (!item) return
+  pendingSaves.set(item.id, {
+    score: item.score,
+    defectLevel: item.defectLevel,
+    remark: item.remark
+  })
   saveHint.value = '保存中…'
   clearTimeout(saveTimer)
-  saveTimer = setTimeout(saveNow, 450)
+  saveTimer = setTimeout(flushSaves, 450)
 }
 
-async function saveNow() {
-  if (!selected.value) return
-  const target = selected.value
-  try {
-    await updateInspectionItem(orderId, target.id, {
-      score: target.score,
-      defectLevel: target.defectLevel,
-      remark: target.remark
-    })
-    saveHint.value = '已保存 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false })
-  } catch (e) {
-    saveHint.value = '保存失败'
+async function savePendingItems() {
+  while (pendingSaves.size) {
+    for (const [id, draft] of pendingSaves) {
+      try {
+        await updateInspectionItem(orderId, id, draft)
+      } catch {
+        saveHint.value = '保存失败，可点击重试'
+        await focusItem(id)
+        return false
+      }
+      // A later edit might have replaced this draft while its request was in flight.
+      if (pendingSaves.get(id) === draft) {
+        pendingSaves.delete(id)
+      }
+    }
   }
+  saveHint.value = '已保存 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false })
+  return true
+}
+
+function flushSaves() {
+  clearTimeout(saveTimer)
+  if (!saveRequest && pendingSaves.size) {
+    saveHint.value = '保存中…'
+    saveRequest = savePendingItems().finally(() => {
+      saveRequest = null
+    })
+  }
+  return saveRequest || Promise.resolve(true)
 }
 
 async function refreshAttachments() {
@@ -137,16 +173,27 @@ function itemNameOf(itemId) {
 }
 
 async function submit() {
-  if (filledCount.value < totalCount.value) {
-    ElMessage.warning(`还有 ${totalCount.value - filledCount.value} 个检测项未填写完整`)
+  if (incompleteItems.value.length) {
+    const item = incompleteItems.value[0]
+    const missing = []
+    if (item.score == null) missing.push('评分')
+    if (item.defectLevel == null) missing.push('缺陷等级')
+    await focusItem(item.id)
+    ElMessage.warning('还有 ' + incompleteItems.value.length + ' 项未填写完整。' +
+      item.itemName + '缺少' + missing.join('、'))
     return
   }
-  await ElMessageBox.confirm('提交后将进入只读状态，修改需走更正流程，确定提交吗？', '提交检测结果', {
-    confirmButtonText: '确认提交',
-    cancelButtonText: '再检查一下'
-  })
+  try {
+    await ElMessageBox.confirm('提交后将进入只读状态，修改需走更正流程，确定提交吗？', '提交检测结果', {
+      confirmButtonText: '确认提交',
+      cancelButtonText: '再检查一下'
+    })
+  } catch {
+    return
+  }
   submitting.value = true
   try {
+    if (!await flushSaves()) return
     await submitInspection(orderId)
     ElMessage.success('提交成功，已进入待出报告状态')
     router.push('/inspections')
@@ -159,10 +206,22 @@ function back() {
   router.push('/inspections')
 }
 
-onMounted(load)
+function beforeUnload(event) {
+  if (pendingSaves.size) {
+    event.preventDefault()
+    event.returnValue = true
+  }
+}
+
+onBeforeRouteLeave(() => flushSaves())
+onMounted(() => {
+  window.addEventListener('beforeunload', beforeUnload)
+  load()
+})
 onBeforeUnmount(() => {
   clearTimeout(saveTimer)
   clearTimeout(pollTimer)
+  window.removeEventListener('beforeunload', beforeUnload)
 })
 </script>
 
@@ -178,7 +237,10 @@ onBeforeUnmount(() => {
         {{ vehicle.brand }} {{ vehicle.model }} · {{ vehicle.plateNo || '未上牌' }} · {{ vehicle.mileage }} km
       </div>
       <div class="actions">
-        <span class="save-hint">{{ saveHint }}</span>
+        <el-button v-if="saveHint.startsWith('保存失败')" link type="danger" @click="flushSaves">
+          {{ saveHint }}
+        </el-button>
+        <span v-else class="save-hint" aria-live="polite">{{ saveHint }}</span>
         <el-button @click="back">退出</el-button>
         <el-button type="primary" :loading="submitting" @click="submit">提交检测</el-button>
       </div>
@@ -194,7 +256,8 @@ onBeforeUnmount(() => {
           <div
             v-for="item in group.items"
             :key="item.id"
-            :class="['item', { active: item.id === selectedId, done: isDone(item) }]"
+            :id="'inspection-item-' + item.id"
+            :class="['item', { active: item.id === selectedId, done: isSavedComplete(item) }]"
             @click="selectItem(item)"
           >
             <span class="dot" />
@@ -214,14 +277,14 @@ onBeforeUnmount(() => {
         <div class="field">
           <label>评分（0–100）</label>
           <div class="score-row">
-            <el-slider v-model="selected.score" :min="0" :max="100" :step="1" @change="scheduleSave" />
-            <el-input-number v-model="selected.score" :min="0" :max="100" @change="scheduleSave" />
+            <el-slider v-model="selected.score" :min="0" :max="100" :step="1" :disabled="submitting" @change="scheduleSave" />
+            <el-input-number v-model="selected.score" :min="0" :max="100" :disabled="submitting" @change="scheduleSave" />
           </div>
         </div>
 
         <div class="field">
           <label>缺陷等级（必选）</label>
-          <el-radio-group v-model="selected.defectLevel" @change="scheduleSave">
+          <el-radio-group v-model="selected.defectLevel" :disabled="submitting" @change="scheduleSave">
             <el-radio-button :value="0">无</el-radio-button>
             <el-radio-button :value="1">轻微</el-radio-button>
             <el-radio-button :value="2">一般</el-radio-button>
@@ -235,6 +298,7 @@ onBeforeUnmount(() => {
             v-model="selected.remark"
             type="textarea"
             :rows="3"
+            :disabled="submitting"
             placeholder="描述缺陷位置、程度，便于报告逐条展示"
             @input="scheduleSave"
           />

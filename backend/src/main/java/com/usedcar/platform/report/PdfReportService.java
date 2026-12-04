@@ -6,13 +6,10 @@ import com.google.zxing.EncodeHintType;
 import com.google.zxing.client.j2se.MatrixToImageWriter;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
-import com.usedcar.platform.common.BizException;
 import com.usedcar.platform.evidence.EvidenceChainMapper;
 import com.usedcar.platform.evidence.EvidenceChainRecord;
 import com.usedcar.platform.inspection.InspectionItem;
-import com.usedcar.platform.inspection.InspectionItemMapper;
 import com.usedcar.platform.vehicle.Vehicle;
-import com.usedcar.platform.vehicle.VehicleMapper;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -42,36 +39,25 @@ public class PdfReportService {
 
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
-    private final InspectionReportMapper reportMapper;
-    private final VehicleMapper vehicleMapper;
-    private final InspectionItemMapper itemMapper;
+    private final ReportService reportService;
     private final EvidenceChainMapper chainMapper;
     private final String verifyUrl;
 
-    public PdfReportService(InspectionReportMapper reportMapper,
-                            VehicleMapper vehicleMapper,
-                            InspectionItemMapper itemMapper,
+    public PdfReportService(ReportService reportService,
                             EvidenceChainMapper chainMapper,
                             @Value("${app.report.verify-url:http://localhost:5173/verify}") String verifyUrl) {
-        this.reportMapper = reportMapper;
-        this.vehicleMapper = vehicleMapper;
-        this.itemMapper = itemMapper;
+        this.reportService = reportService;
         this.chainMapper = chainMapper;
         this.verifyUrl = verifyUrl;
     }
 
     public byte[] render(String reportNo) throws IOException {
-        InspectionReport report = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
-                .eq(InspectionReport::getReportNo, reportNo)
-                .last("limit 1"));
-        if (report == null) {
-            throw new BizException(404, "报告不存在");
-        }
-        Vehicle vehicle = vehicleMapper.selectById(report.getVehicleId());
-        List<InspectionItem> defects = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
-                .eq(InspectionItem::getOrderId, report.getOrderId())
-                .gt(InspectionItem::getDefectLevel, 0)
-                .orderByAsc(InspectionItem::getSort));
+        var detail = reportService.detail(reportNo);
+        InspectionReport report = detail.report();
+        Vehicle vehicle = detail.vehicle();
+        List<InspectionItem> defects = detail.items().stream()
+                .filter(item -> item.getDefectLevel() != null && item.getDefectLevel() > 0)
+                .toList();
         EvidenceChainRecord chain = chainMapper.selectOne(Wrappers.<EvidenceChainRecord>lambdaQuery()
                 .eq(EvidenceChainRecord::getReportNo, reportNo)
                 .last("limit 1"));

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.usedcar.platform.approval.ApprovalTask;
 import com.usedcar.platform.approval.ApprovalTaskMapper;
+import com.usedcar.platform.attachment.Attachment;
+import com.usedcar.platform.attachment.AttachmentService;
 import com.usedcar.platform.audit.AuditLogService;
 import com.usedcar.platform.auth.AuthContext;
 import com.usedcar.platform.auth.UserPrincipal;
@@ -16,6 +18,7 @@ import com.usedcar.platform.evidence.HashChain;
 import com.usedcar.platform.evidence.dto.DefectEntry;
 import com.usedcar.platform.evidence.dto.ReportSnapshot;
 import com.usedcar.platform.inspection.InspectionItem;
+import com.usedcar.platform.intention.IntentionOrderMapper;
 import com.usedcar.platform.inspection.InspectionItemMapper;
 import com.usedcar.platform.inspection.InspectionOrder;
 import com.usedcar.platform.inspection.InspectionOrderMapper;
@@ -30,6 +33,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -58,7 +63,8 @@ public class ReportService {
     private final Canonicalizer canonicalizer;
     private final RedisLockService redisLockService;
     private final AuditLogService auditLogService;
-    private final com.usedcar.platform.attachment.AttachmentService attachmentService;
+    private final AttachmentService attachmentService;
+    private final IntentionOrderMapper intentionOrderMapper;
 
     @Value("${app.rules.report-valid-days:90}")
     private int reportValidDays;
@@ -72,7 +78,8 @@ public class ReportService {
                          Canonicalizer canonicalizer,
                          RedisLockService redisLockService,
                          AuditLogService auditLogService,
-                         com.usedcar.platform.attachment.AttachmentService attachmentService) {
+                         AttachmentService attachmentService,
+                         IntentionOrderMapper intentionOrderMapper) {
         this.reportMapper = reportMapper;
         this.orderMapper = orderMapper;
         this.itemMapper = itemMapper;
@@ -83,6 +90,7 @@ public class ReportService {
         this.redisLockService = redisLockService;
         this.auditLogService = auditLogService;
         this.attachmentService = attachmentService;
+        this.intentionOrderMapper = intentionOrderMapper;
     }
 
     /**
@@ -90,16 +98,21 @@ public class ReportService {
      */
     @Transactional
     public ReportBundle generate(Long orderId, String reason) {
-        InspectionOrder order = orderMapper.selectById(orderId);
+        InspectionOrder order = orderMapper.selectForUpdate(orderId);
         if (order == null) {
             throw new BizException(404, "检测单不存在");
+        }
+        UserPrincipal principal = AuthContext.require();
+        if (principal.hasRole("INSPECTOR") && !Objects.equals(order.getInspectorId(), principal.id())) {
+            throw new BizException(403, "只能为自己负责的检测单生成报告");
         }
         if (!OrderStatus.PENDING_REPORT.name().equals(order.getStatus())) {
             throw new BizException("只有待出报告状态可以生成报告");
         }
-        Long exists = reportMapper.selectCount(Wrappers.<InspectionReport>lambdaQuery()
-                .eq(InspectionReport::getOrderId, orderId));
-        if (exists != null && exists > 0) {
+        InspectionReport latest = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
+                .eq(InspectionReport::getOrderId, orderId)
+                .orderByDesc(InspectionReport::getVersion).last("LIMIT 1"));
+        if (latest != null && !"VOID".equals(latest.getStatus())) {
             throw new BizException("该检测单已生成报告，请勿重复生成");
         }
 
@@ -115,7 +128,7 @@ public class ReportService {
         report.setReportNo(nextReportNo());
         report.setOrderId(orderId);
         report.setVehicleId(order.getVehicleId());
-        report.setVersion(1);
+        report.setVersion(latest == null ? 1 : latest.getVersion() + 1);
         report.setTotalScore(result.totalScore());
         report.setGrade(result.grade());
         report.setPriceLow(priceLow);
@@ -151,7 +164,7 @@ public class ReportService {
      */
     @Transactional
     public InspectionReport approve(Long taskId, String opinion) {
-        ApprovalTask task = approvalTaskMapper.selectById(taskId);
+        ApprovalTask task = approvalTaskMapper.selectForUpdate(taskId);
         if (task == null) {
             throw new BizException(404, "审批任务不存在");
         }
@@ -177,64 +190,58 @@ public class ReportService {
             throw new BizException(404, "检测单不存在");
         }
 
-        String lockKey = "lock:report:issue:" + report.getVehicleId();
-        String lockToken = redisLockService.tryLock(lockKey, Duration.ofSeconds(15));
-        if (lockToken == null) {
-            throw new BizException("该车辆正在出具报告，请稍后重试");
+        lockVehicleThroughCommit(report.getVehicleId());
+        ensureNoActiveReport(report);
+        // 必须先截断到秒再写库：MySQL DATETIME(0) 会四舍五入小数秒，
+        // 若直接用当前时间，入库值与参与哈希的时间会相差 1 秒，导致链验真失败。
+        Instant issuedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+
+        Vehicle vehicle = vehicleMapper.selectById(report.getVehicleId());
+        if (vehicle == null) {
+            throw new BizException(404, "车辆不存在");
         }
-        try {
-            ensureNoActiveReport(report);
-            // 必须先截断到秒再写库：MySQL DATETIME(0) 会四舍五入小数秒，
-            // 若直接用当前时间，入库值与参与哈希的时间会相差 1 秒，导致链验真失败。
-            Instant issuedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        List<InspectionItem> items = itemsOf(order.getId());
+        List<DefectEntry> defects = defectsOf(items);
+        ReportSnapshot snapshot = new ReportSnapshot(
+                report.getReportNo(),
+                vehicle.getVin(),
+                vehicle.getMileage(),
+                report.getTotalScore(),
+                report.getGrade(),
+                defects,
+                report.getPriceLow(),
+                report.getPriceHigh(),
+                issuedAt);
 
-            Vehicle vehicle = vehicleMapper.selectById(report.getVehicleId());
-            if (vehicle == null) {
-                throw new BizException(404, "车辆不存在");
-            }
-            List<DefectEntry> defects = defectsOf(task.getOrderId());
-            ReportSnapshot snapshot = new ReportSnapshot(
-                    report.getReportNo(),
-                    vehicle.getVin(),
-                    vehicle.getMileage(),
-                    report.getTotalScore(),
-                    report.getGrade(),
-                    defects,
-                    report.getPriceLow(),
-                    report.getPriceHigh(),
-                    issuedAt);
+        String canonicalJson = canonicalizer.canonicalizeReport(snapshot, report, vehicle,
+                items, attachmentsForIssue(order.getId()));
+        String reportHash = HashChain.sha256Hex(canonicalJson);
 
-            String canonicalJson = canonicalizer.canonicalize(snapshot);
-            String reportHash = HashChain.sha256Hex(canonicalJson);
+        evidenceService.append(report, reportHash, issuedAt);
 
-            evidenceService.append(report, reportHash, issuedAt);
+        report.setCanonicalJson(canonicalJson);
+        report.setStatus("ACTIVE");
+        report.setIssuedAt(LocalDateTime.ofInstant(issuedAt, ZoneId.systemDefault()));
+        reportMapper.updateById(report);
 
-            report.setCanonicalJson(canonicalJson);
-            report.setStatus("ACTIVE");
-            report.setIssuedAt(LocalDateTime.ofInstant(issuedAt, ZoneId.systemDefault()));
-            reportMapper.updateById(report);
+        task.setStatus("APPROVED");
+        task.setApproveUserId(AuthContext.userId());
+        task.setApproveTime(LocalDateTime.now());
+        task.setOpinion(opinion);
+        approvalTaskMapper.updateById(task);
 
-            task.setStatus("APPROVED");
-            task.setApproveUserId(AuthContext.userId());
-            task.setApproveTime(LocalDateTime.now());
-            task.setOpinion(opinion);
-            approvalTaskMapper.updateById(task);
+        order.setStatus(OrderStatus.ISSUED.name());
+        order.setIssuedAt(LocalDateTime.ofInstant(issuedAt, ZoneId.systemDefault()));
+        orderMapper.updateById(order);
 
-            order.setStatus(OrderStatus.ISSUED.name());
-            order.setIssuedAt(LocalDateTime.ofInstant(issuedAt, ZoneId.systemDefault()));
-            orderMapper.updateById(order);
-
-            auditLogService.record("ISSUE", "REPORT", report.getId(),
-                    "复核通过并存证，报告编号 " + report.getReportNo() + "，记录指纹 " + reportHash);
-            return report;
-        } finally {
-            redisLockService.unlock(lockKey, lockToken);
-        }
+        auditLogService.record("ISSUE", "REPORT", report.getId(),
+                "复核通过并存证，报告编号 " + report.getReportNo() + "，记录指纹 " + reportHash);
+        return report;
     }
 
     @Transactional
     public ApprovalTask reject(Long taskId, String opinion) {
-        ApprovalTask task = approvalTaskMapper.selectById(taskId);
+        ApprovalTask task = approvalTaskMapper.selectForUpdate(taskId);
         if (task == null) {
             throw new BizException(404, "审批任务不存在");
         }
@@ -344,87 +351,83 @@ public class ReportService {
             throw new BizException("更正内容为空");
         }
 
-        String lockKey = "lock:report:issue:" + original.getVehicleId();
-        String lockToken = redisLockService.tryLock(lockKey, Duration.ofSeconds(15));
-        if (lockToken == null) {
-            throw new BizException("该车辆正在出具报告，请稍后重试");
+        lockVehicleThroughCommit(original.getVehicleId());
+        if (!"ACTIVE".equals(reportMapper.statusForUpdate(original.getId()))) {
+            throw new BizException("原报告状态异常，无法更正");
         }
-        try {
-            for (CorrectionRequest.ItemChange change : changes) {
-                InspectionItem item = itemMapper.selectById(change.itemId());
-                if (item == null || !Objects.equals(item.getOrderId(), order.getId())) {
-                    throw new BizException(404, "更正项不属于该检测单");
-                }
-                item.setScore(change.score());
-                item.setDefectLevel(change.defectLevel());
-                item.setRemark(change.remark());
-                item.setDefectDeduct(change.defectLevel() == null ? null : LEVEL_DEDUCT[change.defectLevel()]);
-                itemMapper.updateById(item);
+        for (CorrectionRequest.ItemChange change : changes) {
+            InspectionItem item = itemMapper.selectById(change.itemId());
+            if (item == null || !Objects.equals(item.getOrderId(), order.getId())) {
+                throw new BizException(404, "更正项不属于该检测单");
             }
-
-            List<InspectionItem> items = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
-                    .eq(InspectionItem::getOrderId, order.getId())
-                    .orderByAsc(InspectionItem::getSort));
-            ScoringEngine.Result result = ScoringEngine.score(items);
-            long center = BASE_PRICE_CENTS * result.totalScore() / 100;
-            long priceLow = center * 92 / 100 / 1000 * 1000;
-            long priceHigh = center * 108 / 100 / 1000 * 1000;
-
-            InspectionReport latest = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
-                    .eq(InspectionReport::getOrderId, order.getId())
-                    .orderByDesc(InspectionReport::getVersion)
-                    .last("limit 1"));
-            int nextVersion = latest == null ? 1 : latest.getVersion() + 1;
-
-            InspectionReport corrected = new InspectionReport();
-            corrected.setReportNo(nextReportNo());
-            corrected.setOrderId(order.getId());
-            corrected.setVehicleId(original.getVehicleId());
-            corrected.setVersion(nextVersion);
-            corrected.setTotalScore(result.totalScore());
-            corrected.setGrade(result.grade());
-            corrected.setPriceLow(priceLow);
-            corrected.setPriceHigh(priceHigh);
-            corrected.setStatus("DRAFT");
-            corrected.setIssuedAt(LocalDateTime.now());
-            corrected.setCreatedBy(AuthContext.userId());
-            insertWithReportNoRetry(corrected);
-
-            Instant issuedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
-            Vehicle vehicle = vehicleMapper.selectById(corrected.getVehicleId());
-            List<DefectEntry> defects = defectsOf(order.getId());
-            ReportSnapshot snapshot = new ReportSnapshot(
-                    corrected.getReportNo(), vehicle.getVin(), vehicle.getMileage(),
-                    corrected.getTotalScore(), corrected.getGrade(), defects,
-                    corrected.getPriceLow(), corrected.getPriceHigh(), issuedAt);
-            String canonicalJson = canonicalizer.canonicalize(snapshot);
-            String reportHash = HashChain.sha256Hex(canonicalJson);
-            evidenceService.append(corrected, reportHash, issuedAt);
-
-            corrected.setCanonicalJson(canonicalJson);
-            corrected.setStatus("ACTIVE");
-            corrected.setIssuedAt(LocalDateTime.ofInstant(issuedAt, ZoneId.systemDefault()));
-            reportMapper.updateById(corrected);
-
-            original.setStatus("SUPERSEDED");
-            reportMapper.updateById(original);
-
-            task.setStatus("APPROVED");
-            task.setApproveUserId(AuthContext.userId());
-            task.setApproveTime(LocalDateTime.now());
-            task.setOpinion(opinion);
-            approvalTaskMapper.updateById(task);
-
-            order.setIssuedAt(LocalDateTime.ofInstant(issuedAt, ZoneId.systemDefault()));
-            orderMapper.updateById(order);
-
-            auditLogService.record("ISSUE", "REPORT", corrected.getId(),
-                    "更正生效，生成 v" + nextVersion + " 报告 " + corrected.getReportNo()
-                            + "，原报告 " + original.getReportNo() + " 已归档");
-            return corrected;
-        } finally {
-            redisLockService.unlock(lockKey, lockToken);
+            item.setScore(change.score());
+            item.setDefectLevel(change.defectLevel());
+            item.setRemark(change.remark());
+            item.setDefectDeduct(change.defectLevel() == null ? null : LEVEL_DEDUCT[change.defectLevel()]);
+            itemMapper.updateById(item);
         }
+
+        List<InspectionItem> items = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
+                .eq(InspectionItem::getOrderId, order.getId())
+                .orderByAsc(InspectionItem::getSort));
+        ScoringEngine.Result result = ScoringEngine.score(items);
+        long center = BASE_PRICE_CENTS * result.totalScore() / 100;
+        long priceLow = center * 92 / 100 / 1000 * 1000;
+        long priceHigh = center * 108 / 100 / 1000 * 1000;
+
+        InspectionReport latest = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
+                .eq(InspectionReport::getOrderId, order.getId())
+                .orderByDesc(InspectionReport::getVersion)
+                .last("limit 1"));
+        int nextVersion = latest == null ? 1 : latest.getVersion() + 1;
+
+        InspectionReport corrected = new InspectionReport();
+        corrected.setReportNo(nextReportNo());
+        corrected.setOrderId(order.getId());
+        corrected.setVehicleId(original.getVehicleId());
+        corrected.setVersion(nextVersion);
+        corrected.setTotalScore(result.totalScore());
+        corrected.setGrade(result.grade());
+        corrected.setPriceLow(priceLow);
+        corrected.setPriceHigh(priceHigh);
+        corrected.setStatus("DRAFT");
+        corrected.setIssuedAt(LocalDateTime.now());
+        corrected.setCreatedBy(AuthContext.userId());
+        insertWithReportNoRetry(corrected);
+
+        Instant issuedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Vehicle vehicle = vehicleMapper.selectById(corrected.getVehicleId());
+        List<DefectEntry> defects = defectsOf(items);
+        ReportSnapshot snapshot = new ReportSnapshot(
+                corrected.getReportNo(), vehicle.getVin(), vehicle.getMileage(),
+                corrected.getTotalScore(), corrected.getGrade(), defects,
+                corrected.getPriceLow(), corrected.getPriceHigh(), issuedAt);
+        String canonicalJson = canonicalizer.canonicalizeReport(snapshot, corrected, vehicle,
+                items, attachmentsForIssue(order.getId()));
+        String reportHash = HashChain.sha256Hex(canonicalJson);
+        evidenceService.append(corrected, reportHash, issuedAt);
+
+        corrected.setCanonicalJson(canonicalJson);
+        corrected.setStatus("ACTIVE");
+        corrected.setIssuedAt(LocalDateTime.ofInstant(issuedAt, ZoneId.systemDefault()));
+        reportMapper.updateById(corrected);
+
+        original.setStatus("SUPERSEDED");
+        reportMapper.updateById(original);
+
+        task.setStatus("APPROVED");
+        task.setApproveUserId(AuthContext.userId());
+        task.setApproveTime(LocalDateTime.now());
+        task.setOpinion(opinion);
+        approvalTaskMapper.updateById(task);
+
+        order.setIssuedAt(LocalDateTime.ofInstant(issuedAt, ZoneId.systemDefault()));
+        orderMapper.updateById(order);
+
+        auditLogService.record("ISSUE", "REPORT", corrected.getId(),
+                "更正生效，生成 v" + nextVersion + " 报告 " + corrected.getReportNo()
+                        + "，原报告 " + original.getReportNo() + " 已归档");
+        return corrected;
     }
 
     private List<CorrectionRequest.ItemChange> readChanges(String payload) {
@@ -448,11 +451,19 @@ public class ReportService {
         }
         Vehicle vehicle = vehicleMapper.selectById(report.getVehicleId());
         InspectionOrder order = orderMapper.selectById(report.getOrderId());
-        List<InspectionItem> items = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
-                .eq(InspectionItem::getOrderId, report.getOrderId())
-                .orderByAsc(InspectionItem::getSort));
-        return new ReportDetail(report, vehicle, order, items, defectsOf(report.getOrderId()),
-                attachmentService.list(report.getOrderId()));
+        List<InspectionItem> items;
+        var snapshot = "SUPERSEDED".equals(report.getStatus()) && report.getCanonicalJson() != null
+                ? canonicalizer.readSnapshot(report.getCanonicalJson()) : null;
+        if (snapshot != null && snapshot.path("snapshotVersion").asInt() == 2) {
+            items = canonicalizer.readItems(snapshot);
+            if (vehicle != null) {
+                canonicalizer.restoreVehicle(vehicle, snapshot);
+            }
+        } else {
+            items = itemsOf(report.getOrderId());
+        }
+        return new ReportDetail(report, vehicle, order, items, defectsOf(items),
+                attachmentService.list(report.getOrderId()), intentionOrderMapper.hasSale(report.getVehicleId()));
     }
 
     public List<InspectionReport> listByOrder(Long orderId) {
@@ -468,26 +479,50 @@ public class ReportService {
         return reportMapper.selectMarket(keyword, grade);
     }
 
+    private List<InspectionItem> itemsOf(Long orderId) {
+        return itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
+                .eq(InspectionItem::getOrderId, orderId).orderByAsc(InspectionItem::getSort));
+    }
+
+    private void lockVehicleThroughCommit(Long vehicleId) {
+        String key = "lock:report:issue:" + vehicleId;
+        String token = redisLockService.tryLock(key, Duration.ofSeconds(15));
+        if (token == null) {
+            throw new BizException("该车辆正在出具报告，请稍后重试");
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                redisLockService.unlock(key, token);
+            }
+        });
+        if (vehicleMapper.lockById(vehicleId) == null) {
+            throw new BizException(404, "车辆不存在");
+        }
+    }
+
     private void ensureNoActiveReport(InspectionReport report) {
         LocalDateTime cutoff = LocalDateTime.now().minusDays(reportValidDays);
-        Long active = reportMapper.selectCount(Wrappers.<InspectionReport>lambdaQuery()
-                .eq(InspectionReport::getVehicleId, report.getVehicleId())
-                .eq(InspectionReport::getStatus, "ACTIVE")
-                .ne(InspectionReport::getId, report.getId())
-                .ge(InspectionReport::getIssuedAt, cutoff));
-        if (active != null && active > 0) {
+        if (reportMapper.findOtherActiveForUpdate(report.getVehicleId(), report.getId(), cutoff) != null) {
             throw new BizException("该车辆在 " + reportValidDays + " 天有效期内已有生效报告，同一周期只能出具一份");
         }
     }
 
-    private List<DefectEntry> defectsOf(Long orderId) {
-        List<InspectionItem> items = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
-                .eq(InspectionItem::getOrderId, orderId)
-                .gt(InspectionItem::getDefectLevel, 0)
-                .orderByAsc(InspectionItem::getSort));
+    private List<Attachment> attachmentsForIssue(Long orderId) {
+        List<Attachment> attachments = attachmentService.recordsForOrder(orderId);
+        if (attachments.stream().anyMatch(file -> List.of("PENDING", "PROCESSING").contains(file.getStatus()))) {
+            throw new BizException("仍有检测附件正在处理，请稍后签发");
+        }
+        return attachments;
+    }
+
+    private List<DefectEntry> defectsOf(List<InspectionItem> items) {
         List<DefectEntry> defects = new ArrayList<>();
         for (InspectionItem item : items) {
             int level = item.getDefectLevel() == null ? 0 : item.getDefectLevel();
+            if (level <= 0) {
+                continue;
+            }
             Integer deduct = item.getDefectDeduct() != null ? item.getDefectDeduct() : LEVEL_DEDUCT[level];
             defects.add(new DefectEntry(item.getItemCode(), level, deduct));
         }

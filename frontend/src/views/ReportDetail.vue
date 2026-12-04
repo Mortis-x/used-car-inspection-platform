@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus'
 import QRCode from 'qrcode'
 import { useAuthStore } from '@/stores/auth'
 import { getReport, submitCorrection, downloadReportPdf } from '@/api/report'
-import { verifyReport } from '@/api/evidence'
+import { verifyPublicReport } from '@/api/publicVerify'
 import { verifyAttachment } from '@/api/attachment'
 import { createIntention } from '@/api/intention'
 import { createDispute } from '@/api/dispute'
@@ -67,6 +67,14 @@ const categoryRows = computed(() => {
   }))
 })
 
+const valuation = computed(() => {
+  if (!report.value) return null
+  const base = 120000
+  const score = report.value.totalScore
+  return { base, score, center: base * score / 100 }
+})
+const formatYuan = value => Number(value).toLocaleString('zh-CN')
+
 const priceText = computed(() => {
   if (!report.value) return '-'
   const low = (report.value.priceLow / 100).toFixed(0)
@@ -84,7 +92,7 @@ async function load() {
 }
 
 async function doVerify() {
-  verification.value = await verifyReport(reportNo)
+  verification.value = await verifyPublicReport(reportNo)
   if (verification.value.valid) {
     ElMessage.success('验真通过：报告内容与存证链一致')
   } else {
@@ -211,9 +219,10 @@ onMounted(load)
     <div class="toolbar no-print">
       <el-button link @click="router.back()">← 返回</el-button>
       <div class="actions">
-        <el-button v-if="report?.status === 'ACTIVE' && auth.role === 'BUYER'" type="success" @click="intentionVisible = true">
-          我要出价
-        </el-button>
+        <template v-if="report?.status === 'ACTIVE' && auth.role === 'BUYER'">
+          <el-tag v-if="detail.vehicleSold" type="info">车辆已成交</el-tag>
+          <el-button v-else-if="vehicle?.enabled" type="success" @click="intentionVisible = true">我要出价</el-button>
+        </template>
         <el-button
           v-if="report?.status === 'ACTIVE' && ['BUYER', 'DEALER'].includes(auth.role)"
           @click="disputeVisible = true"
@@ -256,7 +265,10 @@ onMounted(load)
         <div class="info-card highlight">
           <div class="card-title">估价区间</div>
           <div class="price">{{ priceText }}</div>
-          <div class="price-tip">按车况系数与基准价模型测算，仅供交易参考</div>
+          <div v-if="valuation" class="price-tip">
+            基准价 {{ formatYuan(valuation.base) }} 元 × 车况得分 {{ valuation.score }} ÷ 100
+            ＝中心价 {{ formatYuan(valuation.center) }} 元。上下浮动 8%，上下限分别向下取整到 10 元。
+          </div>
         </div>
       </div>
 
@@ -319,6 +331,11 @@ onMounted(load)
             </el-tag>
             <span class="verify-msg">{{ verification.message }}</span>
           </div>
+          <el-table v-if="verification?.diffs?.length" :data="verification.diffs" size="small">
+            <el-table-column prop="field" label="不一致字段" />
+            <el-table-column prop="stored" label="存证值" />
+            <el-table-column prop="current" label="当前值" />
+          </el-table>
         </template>
         <div v-else class="empty-hint">报告尚未生效，复核通过后将写入哈希链存证</div>
       </div>

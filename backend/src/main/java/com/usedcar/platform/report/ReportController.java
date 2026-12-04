@@ -6,6 +6,9 @@ import com.usedcar.platform.report.dto.CorrectionRequest;
 import com.usedcar.platform.report.dto.ReportBundle;
 import com.usedcar.platform.report.dto.ReportDetail;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -26,10 +29,13 @@ public class ReportController {
 
     private final ReportService reportService;
     private final PdfReportService pdfReportService;
+    private final BatchReportService batchReportService;
 
-    public ReportController(ReportService reportService, PdfReportService pdfReportService) {
+    public ReportController(ReportService reportService, PdfReportService pdfReportService,
+                            BatchReportService batchReportService) {
         this.reportService = reportService;
         this.pdfReportService = pdfReportService;
+        this.batchReportService = batchReportService;
     }
 
     @PostMapping("/orders/{orderId}/generate")
@@ -37,6 +43,15 @@ public class ReportController {
     public ApiResponse<ReportBundle> generate(@PathVariable Long orderId,
                                               @RequestParam(required = false) String reason) {
         return ApiResponse.ok(reportService.generate(orderId, reason));
+    }
+
+    public record BatchRequest(@NotNull @Size(min = 1, max = 50) List<@NotNull @Positive Long> orderIds,
+                               @Size(max = 500) String reason) {}
+
+    @PostMapping("/orders/batch-generate")
+    @RequireRole({"INSPECTOR", "OPERATOR"})
+    public ApiResponse<List<BatchReportService.Result>> batchGenerate(@Valid @RequestBody BatchRequest request) {
+        return ApiResponse.ok(batchReportService.generate(request.orderIds(), request.reason()));
     }
 
     @GetMapping("/market")

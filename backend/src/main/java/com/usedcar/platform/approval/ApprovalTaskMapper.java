@@ -10,6 +10,9 @@ import java.util.List;
 
 @Mapper
 public interface ApprovalTaskMapper extends BaseMapper<ApprovalTask> {
+    @Select("SELECT * FROM approval_task WHERE id = #{id} FOR UPDATE")
+    ApprovalTask selectForUpdate(Long id);
+
 
     @Select("""
             <script>

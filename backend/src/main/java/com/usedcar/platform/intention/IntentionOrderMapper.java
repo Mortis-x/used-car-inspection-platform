@@ -10,6 +10,39 @@ import java.util.List;
 
 @Mapper
 public interface IntentionOrderMapper extends BaseMapper<IntentionOrder> {
+    @Select("SELECT * FROM intention_order WHERE id = #{id} FOR UPDATE")
+    IntentionOrder selectForUpdate(Long id);
+
+    @Select("""
+            SELECT i.id FROM intention_order i JOIN inspection_report r ON r.id = i.report_id
+            WHERE r.vehicle_id = #{vehicleId} AND i.status = 'ACCEPTED'
+            LIMIT 1 FOR UPDATE
+            """)
+    Long findSaleForUpdate(Long vehicleId);
+
+    @Select("""
+            SELECT i.id FROM intention_order i JOIN inspection_report r ON r.id = i.report_id
+            WHERE r.vehicle_id = #{vehicleId} AND i.buyer_id = #{buyerId}
+              AND i.status IN ('PENDING', 'COUNTERED')
+            LIMIT 1 FOR UPDATE
+            """)
+    Long findOpenForBuyer(@Param("vehicleId") Long vehicleId, @Param("buyerId") Long buyerId);
+
+    @Select("""
+            SELECT i.id FROM intention_order i JOIN inspection_report r ON r.id = i.report_id
+            WHERE r.vehicle_id = #{vehicleId} AND i.status IN ('PENDING', 'COUNTERED')
+            ORDER BY i.id FOR UPDATE
+            """)
+    List<Long> selectOpenForVehicle(Long vehicleId);
+
+    @Select("""
+            SELECT EXISTS (
+                SELECT 1 FROM intention_order i JOIN inspection_report r ON r.id = i.report_id
+                WHERE r.vehicle_id = #{vehicleId} AND i.status = 'ACCEPTED'
+            )
+            """)
+    boolean hasSale(Long vehicleId);
+
 
     @Select("""
             <script>

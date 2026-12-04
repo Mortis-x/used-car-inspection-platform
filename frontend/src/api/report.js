@@ -4,6 +4,10 @@ export function generateReport(orderId, reason) {
   return request.post(`/reports/orders/${orderId}/generate`, null, { params: { reason } })
 }
 
+export function generateReports(orderIds, reason) {
+  return request.post('/reports/orders/batch-generate', { orderIds, reason })
+}
+
 export function getReport(reportNo) {
   return request.get(`/reports/${reportNo}`)
 }
