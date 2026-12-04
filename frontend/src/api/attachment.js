@@ -18,3 +18,7 @@ export function uploadAttachment(orderId, file, itemId) {
 export function getAttachmentUrl(id, type = 'thumb') {
   return request.get(`/attachments/${id}/url`, { params: { type } })
 }
+
+export function verifyAttachment(id) {
+  return request.get(`/attachments/${id}/verify`)
+}

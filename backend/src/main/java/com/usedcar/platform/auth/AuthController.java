@@ -2,6 +2,7 @@ package com.usedcar.platform.auth;
 
 import com.usedcar.platform.auth.dto.LoginRequest;
 import com.usedcar.platform.auth.dto.LoginResponse;
+import com.usedcar.platform.auth.dto.RegisterRequest;
 import com.usedcar.platform.common.ApiResponse;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,6 +27,11 @@ public class AuthController {
     @PostMapping("/login")
     public ApiResponse<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         return ApiResponse.ok(authService.login(request));
+    }
+
+    @PostMapping("/register")
+    public ApiResponse<LoginResponse> register(@Valid @RequestBody RegisterRequest request) {
+        return ApiResponse.ok(authService.register(request));
     }
 
     @GetMapping("/me")

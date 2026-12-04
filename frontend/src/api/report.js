@@ -19,3 +19,7 @@ export function listReports(orderId) {
 export function submitCorrection(reportNo, data) {
   return request.post(`/reports/${reportNo}/corrections`, data)
 }
+
+export function downloadReportPdf(reportNo) {
+  return request.get(`/reports/${reportNo}/pdf`, { responseType: 'blob' })
+}

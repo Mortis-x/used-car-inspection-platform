@@ -15,6 +15,14 @@ request.interceptors.request.use((config) => {
   return config
 })
 
+/**
+ * 登录页本身不应该被 401 处理逻辑强制刷新，
+ * 否则密码输错时错误提示会随着整页刷新一闪而过。
+ */
+function isOnLoginPage() {
+  return window.location.pathname.startsWith('/login')
+}
+
 request.interceptors.response.use(
   (response) => {
     const body = response.data
@@ -23,7 +31,7 @@ request.interceptors.response.use(
         return body.data
       }
       ElMessage.error(body.message || '请求失败')
-      if (body.code === 401) {
+      if (body.code === 401 && !isOnLoginPage()) {
         clearAuth()
         window.location.href = '/login'
       }
@@ -34,9 +42,13 @@ request.interceptors.response.use(
   (error) => {
     const status = error.response?.status
     if (status === 401) {
-      ElMessage.error('登录已过期，请重新登录')
-      clearAuth()
-      window.location.href = '/login'
+      if (isOnLoginPage()) {
+        ElMessage.error(error.response?.data?.message || '用户名或密码错误')
+      } else {
+        ElMessage.error('登录已过期，请重新登录')
+        clearAuth()
+        window.location.href = '/login'
+      }
     } else if (status === 403) {
       ElMessage.error('当前角色无权访问')
     } else {

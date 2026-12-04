@@ -3,6 +3,10 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { getDashboardSummary } from '@/api/dashboard'
+import {
+  Document, Camera, Files, Checked, Warning, Van, TrendCharts,
+  Search, DataAnalysis, ArrowRight, Plus, Clock
+} from '@element-plus/icons-vue'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -15,93 +19,129 @@ const today = new Date().toLocaleDateString('zh-CN', {
   weekday: 'long'
 })
 
-const milestones = [
-  { code: 'M0', title: '工程骨架与核心契约', detail: 'Compose 中间件、16 张表、JWT 登录、规范化与哈希链单测', status: 'done' },
-  { code: 'M1', title: '业务主线', detail: '车辆档案、检测模板、检测单状态机、录入页、附件异步、撤回与审批', status: 'done' },
-  { code: 'M2', title: '报告与存证', detail: '评分规则、报告版本、哈希链写入、分布式锁、缺项拦截、报告更正', status: 'done' },
-  { code: 'M3', title: '验真与治理', detail: '公开验真与扫码、字段级差异、统计导出、审计、意向单、纠纷举证', status: 'done' }
-]
-
-const techPoints = [
-  { title: '哈希的是数据，不是文件', detail: 'PDF 每次生成字节都不同，所以对结构化 JSON 做规范化后计算 SHA-256。' },
-  { title: '哈希链串行写入', detail: '每条记录依赖前一条指纹，靠单写 + 行锁保证顺序，任何断裂都会在验真时暴露。' },
-  { title: '附件异步处理', detail: '线程池压缩上传，50 张手机原图 30 秒内处理完，提交接口 1 秒内返回。' },
-  { title: '分布式锁防重复出具', detail: '以车辆为锁粒度，配合同周期唯一有效报告约束，避免并发下重复出证。' }
-]
-
-const accounts = [
-  { role: '检测师', username: 'inspector', scene: '现场逐项检测、拍照上传' },
-  { role: '车商', username: 'dealer', scene: '建档、发起检测委托、处理意向' },
-  { role: '买家', username: 'buyer', scene: '浏览报告、扫码验真、出价与纠纷' },
-  { role: '平台运营员', username: 'operator', scene: '报告复核、更正审批、统计与审计' },
-  { role: '纠纷仲裁员', username: 'arbitrator', scene: '受理纠纷、查看材料包并裁决' }
-]
-
-const roleCards = computed(() => {
+const metrics = computed(() => {
   const s = summary.value
   if (!s) return []
   const config = {
     INSPECTOR: [
-      { label: '待检测', value: s.inspecting, path: '/inspections' },
-      { label: '待出报告', value: s.pendingReport, path: '/inspections' },
-      { label: '已生效报告', value: s.activeReports, path: '/report-center' }
+      { label: '待检测', value: s.inspecting, path: '/inspections', icon: Camera, tone: 'blue' },
+      { label: '待出报告', value: s.pendingReport, path: '/inspections', icon: Files, tone: 'amber' },
+      { label: '已生效报告', value: s.activeReports, path: '/report-center', icon: Checked, tone: 'green' },
+      { label: '今日验真', value: s.todayVerifies, path: '/report-center', icon: Search, tone: 'violet' }
     ],
     DEALER: [
-      { label: '我的车辆', value: s.myVehicles, path: '/vehicles' },
-      { label: '待检测单', value: s.pendingOrders, path: '/inspections' },
-      { label: '待响应意向', value: s.dealerIntentions, path: '/intentions' }
+      { label: '在库车辆', value: s.myVehicles, path: '/vehicles', icon: Van, tone: 'blue' },
+      { label: '待检测单', value: s.pendingOrders, path: '/inspections', icon: Camera, tone: 'amber' },
+      { label: '待响应意向', value: s.dealerIntentions, path: '/intentions', icon: TrendCharts, tone: 'violet' },
+      { label: '已生效报告', value: s.activeReports, path: '/report-center', icon: Checked, tone: 'green' }
     ],
     BUYER: [
-      { label: '可购报告', value: s.activeReports, path: '/report-center' },
-      { label: '进行中意向', value: s.myIntentions, path: '/intentions' },
-      { label: '我的纠纷', value: s.myDisputes, path: '/disputes' }
+      { label: '可购报告', value: s.activeReports, path: '/report-center', icon: Files, tone: 'blue' },
+      { label: '进行中意向', value: s.myIntentions, path: '/intentions', icon: TrendCharts, tone: 'violet' },
+      { label: '我的纠纷', value: s.myDisputes, path: '/disputes', icon: Warning, tone: 'amber' },
+      { label: '今日验真', value: s.todayVerifies, path: '/report-center', icon: Search, tone: 'green' }
     ],
     OPERATOR: [
-      { label: '待审批', value: s.pendingApprovals, path: '/approvals' },
-      { label: '已生效报告', value: s.activeReports, path: '/report-center' },
-      { label: '今日验真', value: s.todayVerifies, path: '/audit' }
+      { label: '待审批', value: s.pendingApprovals, path: '/approvals', icon: Clock, tone: 'amber' },
+      { label: '待受理纠纷', value: s.openDisputes, path: '/disputes', icon: Warning, tone: 'red' },
+      { label: '已生效报告', value: s.activeReports, path: '/report-center', icon: Checked, tone: 'green' },
+      { label: '今日验真', value: s.todayVerifies, path: '/audit', icon: Search, tone: 'blue' }
     ],
     ARBITRATOR: [
-      { label: '待受理', value: s.openDisputes, path: '/disputes' },
-      { label: '仲裁中', value: s.arbitratingDisputes, path: '/disputes' },
-      { label: '今日验真', value: s.todayVerifies, path: '/audit' }
+      { label: '待受理', value: s.openDisputes, path: '/disputes', icon: Warning, tone: 'red' },
+      { label: '仲裁中', value: s.arbitratingDisputes, path: '/disputes', icon: Clock, tone: 'amber' },
+      { label: '已生效报告', value: s.activeReports, path: '/report-center', icon: Checked, tone: 'green' },
+      { label: '今日验真', value: s.todayVerifies, path: '/audit', icon: Search, tone: 'blue' }
+    ],
+    ADMIN: [
+      { label: '已生效报告', value: s.activeReports, path: '/report-center', icon: Checked, tone: 'green' },
+      { label: '待审批', value: s.pendingApprovals, path: '/approvals', icon: Clock, tone: 'amber' },
+      { label: '待受理纠纷', value: s.openDisputes, path: '/disputes', icon: Warning, tone: 'red' },
+      { label: '今日验真', value: s.todayVerifies, path: '/audit', icon: Search, tone: 'blue' }
     ]
   }
   return config[auth.role] || []
 })
 
-const quickLinks = computed(() => {
+const todos = computed(() => {
+  const s = summary.value
+  if (!s) return []
+  const list = []
+  const push = (count, label, sub, path, level) => {
+    if (count > 0) list.push({ count, label, sub, path, level })
+  }
+  if (['INSPECTOR', 'ADMIN'].includes(auth.role)) {
+    push(s.inspecting, '有检测单待录入', '检测师现场录入检测项并上传照片', '/inspections', 'blue')
+    push(s.pendingReport, '有检测单待出报告', '必填项已完成，可生成报告并写入存证链', '/inspections', 'amber')
+  }
+  if (['OPERATOR', 'ADMIN'].includes(auth.role)) {
+    push(s.pendingApprovals, '报告更正待复核', '运营员审批后生成新版本报告', '/approvals', 'amber')
+  }
+  if (['OPERATOR', 'ARBITRATOR', 'ADMIN'].includes(auth.role)) {
+    push(s.openDisputes, '纠纷待受理', '受理后系统自动打包报告与存证材料', '/disputes', 'red')
+  }
+  if (auth.role === 'ARBITRATOR') {
+    push(s.arbitratingDisputes, '仲裁进行中', '核对材料包并给出裁决结论', '/disputes', 'violet')
+  }
+  if (auth.role === 'DEALER') {
+    push(s.dealerIntentions, '买家意向待响应', '接受或还价，形成交易线索', '/intentions', 'violet')
+    push(s.pendingOrders, '检测单待推进', '及时安排检测师上门检测', '/inspections', 'blue')
+  }
+  if (auth.role === 'BUYER') {
+    push(s.myIntentions, '出价等待回复', '车商接受或还价后会通知你', '/intentions', 'violet')
+    push(s.myDisputes, '纠纷处理中', '可在纠纷页查看材料与进展', '/disputes', 'amber')
+  }
+  return list
+})
+
+const actions = computed(() => {
   const config = {
     INSPECTOR: [
-      { label: '检测单', path: '/inspections' },
+      { label: '去检测', path: '/inspections', type: 'primary' },
       { label: '报告中心', path: '/report-center' },
       { label: '纠纷举证', path: '/disputes' }
     ],
     DEALER: [
-      { label: '车辆档案', path: '/vehicles' },
-      { label: '报告中心', path: '/report-center' },
+      { label: '录入车辆', path: '/vehicles', type: 'primary' },
+      { label: '创建检测单', path: '/inspections' },
       { label: '交易意向', path: '/intentions' }
     ],
     BUYER: [
-      { label: '报告中心', path: '/report-center' },
-      { label: '交易意向', path: '/intentions' },
+      { label: '浏览报告', path: '/report-center', type: 'primary' },
+      { label: '我的意向', path: '/intentions' },
       { label: '纠纷举证', path: '/disputes' }
     ],
     OPERATOR: [
-      { label: '审批待办', path: '/approvals' },
+      { label: '审批待办', path: '/approvals', type: 'primary' },
       { label: '统计看板', path: '/statistics' },
       { label: '审计日志', path: '/audit' }
     ],
     ARBITRATOR: [
-      { label: '纠纷举证', path: '/disputes' },
+      { label: '纠纷举证', path: '/disputes', type: 'primary' },
       { label: '统计看板', path: '/statistics' },
       { label: '审计日志', path: '/audit' }
+    ],
+    ADMIN: [
+      { label: '报告中心', path: '/report-center', type: 'primary' },
+      { label: '审批待办', path: '/approvals' },
+      { label: '统计看板', path: '/statistics' }
     ]
   }
   return config[auth.role] || []
 })
 
-const statusMeta = () => ({ text: '已完成', type: 'success' })
+const roleHint = computed(() => ({
+  INSPECTOR: '今天的工作从检测单开始',
+  DEALER: '车辆入库后即可发起检测委托',
+  BUYER: '每份报告都能扫码验真，内容改动一验就知道',
+  OPERATOR: '复核报告更正、处理纠纷与数据统计',
+  ARBITRATOR: '依据存证材料对争议做出裁决',
+  ADMIN: '系统总览与管理'
+}[auth.role] || ''))
+
+function go(path) {
+  if (path) router.push(path)
+}
 
 async function load() {
   summary.value = await getDashboardSummary()
@@ -112,71 +152,89 @@ onMounted(load)
 
 <template>
   <div class="dashboard">
-    <div class="welcome page-card">
-      <div>
-        <h2>{{ auth.displayName }}，欢迎回来</h2>
-        <p class="sub">{{ today }} · 当前角色：{{ auth.user?.roleLabel }}</p>
+    <section class="hero">
+      <div class="hero-main">
+        <div class="hero-greet">{{ auth.displayName }}，欢迎回来</div>
+        <div class="hero-sub">{{ today }} · {{ auth.user?.roleLabel }} · {{ roleHint }}</div>
       </div>
-      <el-tag type="success" effect="dark" size="large">全部功能可用</el-tag>
-    </div>
-
-    <div class="stat-row" v-if="roleCards.length">
-      <div v-for="card in roleCards" :key="card.label" class="stat-card" @click="router.push(card.path)">
-        <div class="stat-label">{{ card.label }}</div>
-        <div class="stat-value">{{ card.value }}</div>
+      <div class="hero-actions">
+        <el-button
+          v-for="action in actions"
+          :key="action.path"
+          :type="action.type || 'default'"
+          :plain="action.type !== 'primary'"
+          @click="go(action.path)"
+        >{{ action.label }}</el-button>
       </div>
-    </div>
+    </section>
 
-    <div class="page-card quick-card" v-if="quickLinks.length">
-      <div class="card-title">快捷入口</div>
-      <div class="quick-links">
-        <el-button v-for="link in quickLinks" :key="link.path" plain @click="router.push(link.path)">
-          {{ link.label }}
-        </el-button>
+    <section class="kpi-row" v-if="metrics.length">
+      <div
+        v-for="item in metrics"
+        :key="item.label"
+        class="kpi"
+        :class="'tone-' + item.tone"
+        @click="go(item.path)"
+      >
+        <div class="kpi-icon">
+          <el-icon :size="20"><component :is="item.icon" /></el-icon>
+        </div>
+        <div class="kpi-body">
+          <div class="kpi-value">{{ item.value ?? 0 }}</div>
+          <div class="kpi-label">{{ item.label }}</div>
+        </div>
+        <el-icon class="kpi-arrow" :size="14"><ArrowRight /></el-icon>
       </div>
-    </div>
+    </section>
 
-    <div class="grid">
-      <div class="page-card">
-        <div class="card-title">里程碑进度</div>
-        <el-timeline class="timeline">
-          <el-timeline-item
-            v-for="item in milestones"
-            :key="item.code"
-            :timestamp="item.code"
-            placement="top"
-            type="success"
-          >
-            <div class="ms-head">
-              <span class="ms-title">{{ item.title }}</span>
-              <el-tag size="small" :type="statusMeta(item.status).type" effect="plain">
-                {{ statusMeta(item.status).text }}
-              </el-tag>
+    <section class="grid">
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">待办事项</span>
+          <span class="panel-sub" v-if="todos.length">{{ todos.length }} 项待处理</span>
+        </div>
+        <div v-if="todos.length" class="todo-list">
+          <div v-for="todo in todos" :key="todo.label" class="todo-item" @click="go(todo.path)">
+            <span class="todo-dot" :class="'dot-' + todo.level"></span>
+            <div class="todo-main">
+              <div class="todo-title">{{ todo.label }}</div>
+              <div class="todo-sub">{{ todo.sub }}</div>
             </div>
-            <div class="ms-detail">{{ item.detail }}</div>
-          </el-timeline-item>
-        </el-timeline>
-      </div>
-
-      <div class="page-card">
-        <div class="card-title">四个技术亮点</div>
-        <div class="tech-list">
-          <div v-for="point in techPoints" :key="point.title" class="tech-item">
-            <div class="tech-title">{{ point.title }}</div>
-            <div class="tech-detail">{{ point.detail }}</div>
+            <span class="todo-count">{{ todo.count }}</span>
+            <el-icon class="todo-arrow" :size="13"><ArrowRight /></el-icon>
           </div>
         </div>
+        <el-empty v-else description="暂无待办，今天可以歇口气" :image-size="72" />
       </div>
-    </div>
 
-    <div class="page-card">
-      <div class="card-title">演示账号（密码均为 123456）</div>
-      <el-table :data="accounts" size="small" stripe>
-        <el-table-column prop="role" label="角色" width="140" />
-        <el-table-column prop="username" label="用户名" width="160" />
-        <el-table-column prop="scene" label="典型操作" />
-      </el-table>
-    </div>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">工作台概览</span>
+        </div>
+        <div class="overview">
+          <div class="ov-item">
+            <span class="ov-label">系统内车辆</span>
+            <span class="ov-value">{{ summary?.myVehicles ?? '-' }}</span>
+          </div>
+          <div class="ov-item">
+            <span class="ov-label">已生效报告</span>
+            <span class="ov-value">{{ summary?.activeReports ?? '-' }}</span>
+          </div>
+          <div class="ov-item">
+            <span class="ov-label">今日验真次数</span>
+            <span class="ov-value">{{ summary?.todayVerifies ?? '-' }}</span>
+          </div>
+          <div class="ov-item">
+            <span class="ov-label">进行中纠纷</span>
+            <span class="ov-value">{{ summary?.openDisputes ?? '-' }}</span>
+          </div>
+        </div>
+        <div class="panel-note">
+          <el-icon :size="14"><Document /></el-icon>
+          <span>报告出具后即写入哈希链，任何字段改动都会在验真时暴露。</span>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -185,123 +243,269 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   gap: 16px;
+  max-width: 1180px;
+  margin: 0 auto;
 }
 
-.welcome {
+/* ---------- 顶部 ---------- */
+.hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 20px;
+  padding: 24px 28px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #12203a 0%, #1d3b6e 55%, #23508f 100%);
+  color: #fff;
+  box-shadow: 0 8px 24px rgba(18, 32, 58, 0.18);
 }
 
-.welcome h2 {
-  margin: 0 0 6px;
-  font-size: 20px;
+.hero-greet {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
 }
 
-.sub {
-  margin: 0;
-  color: #8a94a6;
+.hero-sub {
+  margin-top: 8px;
   font-size: 13px;
+  color: rgba(255, 255, 255, 0.72);
 }
 
-.stat-row {
+.hero-actions {
+  display: flex;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.hero-actions :deep(.el-button) {
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.hero-actions :deep(.el-button:hover) {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.6);
+  color: #fff;
+}
+
+.hero-actions :deep(.el-button--primary) {
+  background: #22c3a6;
+  border-color: #22c3a6;
+  color: #08211c;
+  font-weight: 600;
+}
+
+.hero-actions :deep(.el-button--primary:hover) {
+  background: #2ad4b5;
+  border-color: #2ad4b5;
+  color: #08211c;
+}
+
+/* ---------- 指标卡 ---------- */
+.kpi-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
+
+.kpi {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 18px;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 1px 4px rgba(15, 35, 95, 0.06);
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.kpi:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 22px rgba(15, 35, 95, 0.1);
+}
+
+.kpi-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.kpi-value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #16233a;
+}
+
+.kpi-label {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #8a94a6;
+}
+
+.kpi-arrow {
+  margin-left: auto;
+  color: #c3ccdb;
+}
+
+.tone-blue .kpi-icon { background: #e8f0ff; color: #2f6bff; }
+.tone-green .kpi-icon { background: #e4f8f2; color: #12a37f; }
+.tone-amber .kpi-icon { background: #fff3e0; color: #d9820b; }
+.tone-red .kpi-icon { background: #ffeaea; color: #e04a4a; }
+.tone-violet .kpi-icon { background: #f0ebff; color: #7250d8; }
+
+/* ---------- 面板 ---------- */
+.grid {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
   gap: 16px;
 }
 
-.stat-card {
+.panel {
   background: #fff;
-  border-radius: 10px;
-  padding: 18px 20px;
+  border-radius: 12px;
+  padding: 18px 20px 20px;
   box-shadow: 0 1px 4px rgba(15, 35, 95, 0.06);
-  cursor: pointer;
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-.stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 16px rgba(15, 35, 95, 0.1);
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14px;
 }
 
-.stat-label {
+.panel-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #16233a;
+}
+
+.panel-sub {
   font-size: 12px;
   color: #98a2b3;
 }
 
-.stat-value {
-  font-size: 28px;
-  font-weight: 700;
-  margin-top: 8px;
-}
-
-.quick-links {
+.todo-list {
   display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: 1.1fr 1fr;
-  gap: 16px;
-}
-
-.card-title {
-  font-size: 15px;
-  font-weight: 600;
-  margin-bottom: 16px;
-}
-
-.timeline {
-  padding-left: 4px;
-}
-
-.ms-head {
-  display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
 }
 
-.ms-title {
+.todo-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f8fafd;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.todo-item:hover {
+  background: #eef3fc;
+}
+
+.todo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dot-blue { background: #2f6bff; }
+.dot-green { background: #12a37f; }
+.dot-amber { background: #d9820b; }
+.dot-red { background: #e04a4a; }
+.dot-violet { background: #7250d8; }
+
+.todo-main {
+  min-width: 0;
+}
+
+.todo-title {
+  font-size: 13.5px;
   font-weight: 600;
-  font-size: 14px;
+  color: #16233a;
 }
 
-.ms-detail {
-  margin-top: 6px;
-  color: #6b7688;
-  font-size: 13px;
-  line-height: 1.7;
+.todo-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #8a94a6;
 }
 
-.tech-list {
+.todo-count {
+  margin-left: auto;
+  font-size: 18px;
+  font-weight: 700;
+  color: #2f6bff;
+}
+
+.todo-arrow {
+  color: #c3ccdb;
+}
+
+.overview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.ov-item {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 6px;
+  padding: 14px;
+  border-radius: 10px;
+  background: #f8fafd;
 }
 
-.tech-item {
-  border-left: 3px solid #2f6bff;
-  padding-left: 12px;
+.ov-label {
+  font-size: 12px;
+  color: #8a94a6;
 }
 
-.tech-title {
-  font-size: 14px;
-  font-weight: 600;
+.ov-value {
+  font-size: 20px;
+  font-weight: 700;
+  color: #16233a;
 }
 
-.tech-detail {
-  margin-top: 4px;
-  color: #6b7688;
-  font-size: 13px;
-  line-height: 1.7;
+.panel-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f2f7ff;
+  color: #5b6b85;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 @media (max-width: 1100px) {
-  .grid,
-  .stat-row {
+  .kpi-row {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .grid {
     grid-template-columns: 1fr;
+  }
+
+  .hero {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 </style>

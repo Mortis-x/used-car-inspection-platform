@@ -36,7 +36,7 @@ const rows = ref([])
 const total = ref(0)
 const query = reactive({ status: '', keyword: '', page: 1, size: 10 })
 
-const canCreate = computed(() => ['DEALER', 'OPERATOR', 'ADMIN'].includes(auth.role))
+const canCreate = computed(() => ['DEALER', 'OPERATOR', 'INSPECTOR', 'ADMIN'].includes(auth.role))
 const isInspector = computed(() => auth.role === 'INSPECTOR')
 
 const dialogVisible = ref(false)
@@ -84,7 +84,12 @@ async function load() {
 }
 
 async function openCreate() {
-  Object.assign(form, { vehicleId: null, templateId: null, inspectorId: null, remark: '' })
+  Object.assign(form, {
+    vehicleId: null,
+    templateId: null,
+    inspectorId: auth.role === 'INSPECTOR' ? auth.user?.userId : null,
+    remark: ''
+  })
   if (!vehicleOptions.value.length) {
     const page = await listVehicles({ page: 1, size: 100 })
     vehicleOptions.value = page.records
@@ -126,7 +131,10 @@ function canSubmit(row) {
 }
 
 function canWithdraw(row) {
-  return ['PENDING', 'INSPECTING', 'PENDING_REPORT'].includes(row.status)
+  const owned = ['OPERATOR', 'ADMIN'].includes(auth.role)
+    || (auth.role === 'DEALER' && row.dealerId === auth.user?.userId)
+    || (auth.role === 'INSPECTOR' && row.inspectorId === auth.user?.userId)
+  return owned && ['PENDING', 'INSPECTING', 'PENDING_REPORT'].includes(row.status)
 }
 
 function canFill(row) {
