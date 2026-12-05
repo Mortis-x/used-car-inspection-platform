@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import {
   listVehicles, createVehicle, updateVehicle,
-  listMaintenance, addMaintenance, importVehicles, setVehicleEnabled
+  listMaintenance, addMaintenance, updateMaintenance, importVehicles, setVehicleEnabled
 } from '@/api/vehicle'
 import { listInspections } from '@/api/inspection'
 
@@ -18,7 +18,8 @@ const importing = ref(false)
 const importInput = ref()
 
 const canEdit = computed(() => ['DEALER', 'INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role))
-const canAddMaintenance = computed(() => ['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role))
+const canAddMaintenance = computed(() => ['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role)
+  || (auth.role === 'DEALER' && detail.value?.dealerId === auth.user?.userId))
 
 const dialogVisible = ref(false)
 const editingId = ref(null)
@@ -40,6 +41,8 @@ const maintenance = ref([])
 const orders = ref([])
 
 const maintenanceVisible = ref(false)
+const editingMaintenanceId = ref(null)
+const savingMaintenance = ref(false)
 const maintenanceForm = reactive({
   recordType: 'MAINTAIN', recordDate: '', mileage: null, provider: '', content: '', amount: null
 })
@@ -94,9 +97,12 @@ async function openDetail(row) {
   orders.value = page.records
 }
 
-function openMaintenance() {
+function openMaintenance(record) {
+  editingMaintenanceId.value = record?.id ?? null
   Object.assign(maintenanceForm, {
-    recordType: 'MAINTAIN', recordDate: '', mileage: null, provider: '', content: '', amount: null
+    recordType: record?.recordType ?? 'MAINTAIN', recordDate: record?.recordDate ?? '',
+    mileage: record?.mileage ?? null, provider: record?.provider ?? '', content: record?.content ?? '',
+    amount: record?.amount == null ? null : record.amount / 100
   })
   maintenanceVisible.value = true
 }
@@ -106,10 +112,21 @@ async function saveMaintenance() {
   if (payload.amount != null) {
     payload.amount = Math.round(Number(payload.amount) * 100)
   }
-  await addMaintenance(detail.value.id, payload)
-  ElMessage.success('维保记录已添加')
-  maintenanceVisible.value = false
-  maintenance.value = await listMaintenance(detail.value.id)
+  if (savingMaintenance.value) return
+  const vehicleId = detail.value.id
+  savingMaintenance.value = true
+  try {
+    if (editingMaintenanceId.value == null) {
+      await addMaintenance(vehicleId, payload)
+    } else {
+      await updateMaintenance(vehicleId, editingMaintenanceId.value, payload)
+    }
+    ElMessage.success('维保记录已保存')
+    maintenanceVisible.value = false
+    maintenance.value = await listMaintenance(vehicleId)
+  } finally {
+    savingMaintenance.value = false
+  }
 }
 
 function canSetEnabled(row) {
@@ -295,8 +312,8 @@ onMounted(load)
 
         <div class="section-head">
           <span>维保记录</span>
-          <el-button v-if="canAddMaintenance" size="small" type="primary" plain @click="openMaintenance">
-            添加记录
+          <el-button v-if="canAddMaintenance" size="small" type="primary" plain @click="openMaintenance()">
+            添加维保记录
           </el-button>
         </div>
         <el-table :data="maintenance" size="small" empty-text="暂无维保记录">
@@ -313,11 +330,16 @@ onMounted(load)
               {{ row.amount == null ? '-' : (row.amount / 100).toFixed(2) + ' 元' }}
             </template>
           </el-table-column>
+          <el-table-column v-if="canAddMaintenance" label="操作" width="72">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openMaintenance(row)">编辑</el-button>
+            </template>
+          </el-table-column>
         </el-table>
       </template>
     </el-drawer>
 
-    <el-dialog v-model="maintenanceVisible" title="添加维保记录" width="520px">
+    <el-dialog v-model="maintenanceVisible" :title="editingMaintenanceId == null ? '添加维保记录' : '编辑维保记录'" width="520px">
       <el-form :model="maintenanceForm" label-width="80px">
         <el-form-item label="类型">
           <el-select v-model="maintenanceForm.recordType" style="width: 100%">
@@ -344,7 +366,7 @@ onMounted(load)
       </el-form>
       <template #footer>
         <el-button @click="maintenanceVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveMaintenance">保存</el-button>
+        <el-button type="primary" :loading="savingMaintenance" @click="saveMaintenance">保存</el-button>
       </template>
     </el-dialog>
   </div>

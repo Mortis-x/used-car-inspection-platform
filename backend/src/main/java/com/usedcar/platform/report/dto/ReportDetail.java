@@ -17,6 +17,7 @@ public record ReportDetail(
         List<DefectEntry> defects,
         List<AttachmentView> attachments,
         String buyerOfferStatus,
+        boolean vehicleSold,
         boolean correctionPending,
         String correctionOpinion
 ) {

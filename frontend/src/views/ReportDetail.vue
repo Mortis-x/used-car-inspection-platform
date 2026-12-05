@@ -167,7 +167,7 @@ async function submitIntention() {
     ElMessage.warning('请填写出价金额')
     return
   }
-  if (submittingOffer.value || detail.value.buyerOfferStatus) return
+  if (submittingOffer.value || detail.value.vehicleSold || detail.value.buyerOfferStatus) return
   submittingOffer.value = true
   try {
     const intention = await createIntention({
@@ -260,8 +260,8 @@ onMounted(load)
     <div class="toolbar no-print">
       <el-button link @click="router.back()">← 返回</el-button>
       <div class="actions">
-        <el-button v-if="report?.status === 'ACTIVE' && auth.role === 'BUYER'" :disabled="!!detail.buyerOfferStatus" type="success" @click="intentionVisible = true">
-          {{ offerLabels[detail.buyerOfferStatus] || '我要出价' }}
+        <el-button v-if="report?.status === 'ACTIVE' && auth.role === 'BUYER'" :disabled="detail.vehicleSold || !!detail.buyerOfferStatus" type="success" @click="intentionVisible = true">
+          {{ detail.vehicleSold ? '已成交' : (offerLabels[detail.buyerOfferStatus] || '我要出价') }}
         </el-button>
         <el-button
           v-if="report?.status === 'ACTIVE' && ['BUYER', 'DEALER'].includes(auth.role)"

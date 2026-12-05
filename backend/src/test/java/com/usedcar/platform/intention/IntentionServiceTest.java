@@ -33,7 +33,8 @@ class IntentionServiceTest {
         order.setReportId(3L);
         order.setBuyerId(1L);
         order.setStatus("PENDING");
-        when(orders.selectOne(any())).thenReturn(order);
+        when(orders.selectById(4L)).thenReturn(order);
+        when(orders.selectForUpdate(4L)).thenReturn(order);
         // 成交校验需要报告与车辆信息，这里给出可以正常解析的报告
         var report = new InspectionReport();
         report.setId(3L);
@@ -59,7 +60,8 @@ class IntentionServiceTest {
         order.setReportId(3L);
         order.setBuyerId(2L);
         order.setStatus("PENDING");
-        when(orders.selectOne(any())).thenReturn(order);
+        when(orders.selectById(5L)).thenReturn(order);
+        when(orders.selectForUpdate(5L)).thenReturn(order);
         var report = new InspectionReport();
         report.setId(3L);
         report.setVehicleId(9L);
@@ -72,13 +74,15 @@ class IntentionServiceTest {
     }
 
     @Test
-    void buyerCannotBidAgainAfterAcceptance() {
+    void anotherBuyerCannotBidAfterVehicleIsSold() {
         AuthContext.set(new UserPrincipal(1L, "buyer", "", "BUYER"));
         var report = new InspectionReport();
         report.setId(3L);
         report.setStatus("ACTIVE");
+        report.setVehicleId(9L);
         when(reports.selectOne(any())).thenReturn(report);
-        when(orders.existingOfferStatus(3L, 1L)).thenReturn("ACCEPTED");
-        assertThrows(BizException.class, () -> service.create(new CreateIntentionRequest("RP1", 10000L, "")));
+        when(orders.findSaleForUpdate(9L)).thenReturn(99L);
+        assertEquals("该车辆已成交，无法继续出价", assertThrows(BizException.class,
+                () -> service.create(new CreateIntentionRequest("RP1", 10000L, ""))).getMessage());
     }
 }
