@@ -15,6 +15,7 @@ public record ReportDetail(
         InspectionOrder order,
         List<InspectionItem> items,
         List<DefectEntry> defects,
-        List<AttachmentView> attachments
+        List<AttachmentView> attachments,
+        boolean vehicleSold
 ) {
 }

@@ -122,7 +122,7 @@ onMounted(load)
       </el-table-column>
       <el-table-column label="状态" width="110">
         <template #default="{ row }">
-          <el-tag size="small" :type="row.status === 'ACCEPTED' ? 'success' : row.status === 'REJECTED' ? 'danger' : 'warning'">
+          <el-tag size="small" :type="row.status === 'ACCEPTED' ? 'success' : row.status === 'REJECTED' ? 'danger' : row.status === 'CANCELLED' ? 'info' : 'warning'">
             {{ row.statusLabel }}
           </el-tag>
         </template>
@@ -133,7 +133,7 @@ onMounted(load)
         <template #default="{ row }">
           <template v-if="canDealerAct(row)">
             <el-button link type="primary" @click="doCounter(row)">还价</el-button>
-            <el-button link type="success" @click="doAccept(row)">接受</el-button>
+            <el-button v-if="row.status === 'PENDING'" link type="success" @click="doAccept(row)">接受</el-button>
             <el-button link type="danger" @click="doReject(row)">拒绝</el-button>
           </template>
           <template v-if="isBuyer && row.status === 'COUNTERED'">

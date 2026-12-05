@@ -31,6 +31,8 @@ public class Vehicle {
 
     private Integer transferCount;
 
+    private Boolean enabled;
+
     private Long dealerId;
 
     private Long createdBy;

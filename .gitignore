@@ -21,6 +21,7 @@ tools/minio/minio.exe
 tools/minio/data/
 
 # 本机专用配置（数据库端口/密码等，不提交）
+.local/
 backend/src/main/resources/application-local.yml
 start-all.ps1
 

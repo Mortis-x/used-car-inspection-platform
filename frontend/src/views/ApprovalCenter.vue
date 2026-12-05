@@ -1,9 +1,11 @@
 <script setup>
 import { onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { listApprovals, approveTask, rejectTask } from '@/api/approval'
 
-const activeTab = ref('PENDING')
+const route = useRoute()
+const router = useRouter()
 const loading = ref(false)
 const rows = ref([])
 
@@ -12,6 +14,7 @@ const tabs = [
   { name: 'APPROVED', label: '已通过' },
   { name: 'REJECTED', label: '已驳回' }
 ]
+const activeTab = ref(tabs.find(tab => tab.name === route.query.status)?.name ?? 'PENDING')
 
 async function load() {
   loading.value = true
@@ -24,7 +27,12 @@ async function load() {
 
 function switchTab(name) {
   activeTab.value = name
+  router.replace({ query: { ...route.query, status: name === 'PENDING' ? undefined : name } })
   load()
+}
+
+function openReport(row) {
+  router.push({ name: 'report-detail', params: { reportNo: row.reportNo } })
 }
 
 async function approve(row) {
@@ -89,13 +97,18 @@ onMounted(load)
       <el-table-column prop="applyName" label="申请人" width="100" />
       <el-table-column prop="applyTime" label="申请时间" width="170" />
       <el-table-column prop="statusLabel" label="状态" width="90" />
-      <el-table-column v-if="activeTab === 'PENDING'" label="操作" width="160" fixed="right">
+      <el-table-column v-if="activeTab !== 'PENDING'" prop="opinion" label="审批意见" min-width="160" />
+      <el-table-column label="操作" :width="activeTab === 'PENDING' ? 218 : 120" fixed="right">
         <template #default="{ row }">
-          <el-button link type="success" @click="approve(row)">通过</el-button>
-          <el-button link type="danger" @click="reject(row)">驳回</el-button>
+          <el-button v-if="row.reportNo" link type="primary" @click="openReport(row)">
+            {{ row.bizType === 'CORRECTION' ? '查看原报告' : '查看报告' }}
+          </el-button>
+          <template v-if="activeTab === 'PENDING'">
+            <el-button link type="success" @click="approve(row)">通过</el-button>
+            <el-button link type="danger" @click="reject(row)">驳回</el-button>
+          </template>
         </template>
       </el-table-column>
-      <el-table-column v-else prop="opinion" label="审批意见" min-width="160" />
     </el-table>
   </div>
 </template>

@@ -50,15 +50,15 @@ public class IntentionService {
         if (report == null || !"ACTIVE".equals(report.getStatus())) {
             throw new BizException("只有已生效报告可以发起购车意向");
         }
+        lockAvailableVehicle(report.getVehicleId());
+        if (!"ACTIVE".equals(reportMapper.statusForUpdate(report.getId()))) {
+            throw new BizException("只有已生效报告可以发起购车意向");
+        }
         if (request.offerPrice() == null || request.offerPrice() <= 0) {
             throw new BizException("出价必须大于 0");
         }
-        Long duplicate = intentionOrderMapper.selectCount(Wrappers.<IntentionOrder>lambdaQuery()
-                .eq(IntentionOrder::getReportId, report.getId())
-                .eq(IntentionOrder::getBuyerId, AuthContext.userId())
-                .in(IntentionOrder::getStatus, List.of("PENDING", "COUNTERED")));
-        if (duplicate != null && duplicate > 0) {
-            throw new BizException("你对该报告已有进行中的意向单");
+        if (intentionOrderMapper.findOpenForBuyer(report.getVehicleId(), AuthContext.userId()) != null) {
+            throw new BizException("你对该车辆已有进行中的意向单");
         }
 
         IntentionOrder intention = new IntentionOrder();
@@ -76,6 +76,8 @@ public class IntentionService {
 
     @Transactional
     public IntentionOrder counter(Long id, Long price) {
+        Long vehicleId = vehicleIdForIntention(id);
+        lockAvailableVehicle(vehicleId);
         IntentionOrder intention = require(id);
         requireDealer(intention);
         if (!List.of("PENDING", "COUNTERED").contains(intention.getStatus())) {
@@ -93,15 +95,14 @@ public class IntentionService {
 
     @Transactional
     public IntentionOrder accept(Long id) {
+        Long vehicleId = vehicleIdForIntention(id);
+        lockAvailableVehicle(vehicleId);
         IntentionOrder intention = require(id);
         requireDealer(intention);
-        if (!List.of("PENDING", "COUNTERED").contains(intention.getStatus())) {
-            throw new BizException("当前状态不支持接受");
+        if (!"PENDING".equals(intention.getStatus())) {
+            throw new BizException("只能接受待响应的买家出价，车商还价由买家确认");
         }
-        intention.setStatus("ACCEPTED");
-        intentionOrderMapper.updateById(intention);
-        auditLogService.record("UPDATE", "INTENTION", id, "车商接受意向");
-        return intention;
+        return completeSale(vehicleId, intention, "车商接受意向");
     }
 
     @Transactional
@@ -122,15 +123,14 @@ public class IntentionService {
      */
     @Transactional
     public IntentionOrder confirmCounter(Long id) {
+        Long vehicleId = vehicleIdForIntention(id);
+        lockAvailableVehicle(vehicleId);
         IntentionOrder intention = require(id);
         requireBuyerOwner(intention);
         if (!"COUNTERED".equals(intention.getStatus())) {
             throw new BizException("当前没有待确认的车商还价");
         }
-        intention.setStatus("ACCEPTED");
-        intentionOrderMapper.updateById(intention);
-        auditLogService.record("UPDATE", "INTENTION", id, "买家接受车商还价，意向成交");
-        return intention;
+        return completeSale(vehicleId, intention, "买家接受车商还价，意向成交");
     }
 
     @Transactional
@@ -161,8 +161,47 @@ public class IntentionService {
         return intention;
     }
 
-    private IntentionOrder require(Long id) {
+    private Long vehicleIdForIntention(Long id) {
         IntentionOrder intention = intentionOrderMapper.selectById(id);
+        if (intention == null) {
+            throw new BizException(404, "意向单不存在");
+        }
+        InspectionReport report = reportMapper.selectById(intention.getReportId());
+        if (report == null) {
+            throw new BizException(404, "意向单关联的报告不存在");
+        }
+        return report.getVehicleId();
+    }
+
+    private void lockAvailableVehicle(Long vehicleId) {
+        Vehicle vehicle = vehicleMapper.selectForUpdate(vehicleId);
+        if (vehicle == null || !Boolean.TRUE.equals(vehicle.getEnabled())) {
+            throw new BizException("该车辆已停用，无法继续交易");
+        }
+        if (intentionOrderMapper.findSaleForUpdate(vehicleId) != null) {
+            throw new BizException("该车辆已成交，不能再次出价或成交");
+        }
+    }
+
+    private IntentionOrder completeSale(Long vehicleId, IntentionOrder intention, String detail) {
+        intention.setStatus("ACCEPTED");
+        intentionOrderMapper.updateById(intention);
+        auditLogService.record("UPDATE", "INTENTION", intention.getId(), detail);
+
+        List<Long> otherIds = intentionOrderMapper.selectOpenForVehicle(vehicleId);
+        if (!otherIds.isEmpty()) {
+            intentionOrderMapper.update(null, Wrappers.<IntentionOrder>lambdaUpdate()
+                    .in(IntentionOrder::getId, otherIds).set(IntentionOrder::getStatus, "CANCELLED"));
+            for (Long id : otherIds) {
+                auditLogService.record(null, "SYSTEM", null, "UPDATE", "INTENTION", id,
+                        "车辆已成交，系统关闭其他交易意向");
+            }
+        }
+        return intention;
+    }
+
+    private IntentionOrder require(Long id) {
+        IntentionOrder intention = intentionOrderMapper.selectForUpdate(id);
         if (intention == null) {
             throw new BizException(404, "意向单不存在");
         }

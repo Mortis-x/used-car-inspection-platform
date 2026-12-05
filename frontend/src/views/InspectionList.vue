@@ -5,11 +5,11 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import {
   listInspections, getInspection, createInspection, startInspection,
-  submitInspection, withdrawInspection, getOrderTimeline
+  submitInspection, withdrawInspection, getOrderTimeline, updateInspection, importInspections
 } from '@/api/inspection'
 import { listVehicles } from '@/api/vehicle'
 import { listTemplates, listUsersByRole } from '@/api/template'
-import { generateReport } from '@/api/report'
+import { generateReport, generateReports } from '@/api/report'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -27,17 +27,24 @@ const statusOptions = [
   { value: 'PENDING', label: '待检测' },
   { value: 'INSPECTING', label: '检测中' },
   { value: 'PENDING_REPORT', label: '待出报告' },
+  { value: 'PENDING_APPROVAL', label: '待复核' },
   { value: 'ISSUED', label: '已出报告' },
   { value: 'WITHDRAWN', label: '已撤回' }
 ]
 
 const loading = ref(false)
 const rows = ref([])
+const selected = ref([])
+const generating = ref(false)
+const importInput = ref()
+const importing = ref(false)
+const editingId = ref(null)
 const total = ref(0)
 const query = reactive({ status: '', keyword: '', page: 1, size: 10 })
 
 const canCreate = computed(() => ['DEALER', 'OPERATOR', 'INSPECTOR', 'ADMIN'].includes(auth.role))
 const isInspector = computed(() => auth.role === 'INSPECTOR')
+const canManageOrders = computed(() => ['DEALER', 'OPERATOR', 'ADMIN'].includes(auth.role))
 
 const dialogVisible = ref(false)
 const form = reactive({ vehicleId: null, templateId: null, inspectorId: null, remark: '' })
@@ -49,9 +56,9 @@ const detailVisible = ref(false)
 const timeline = ref([])
 
 const timelineActionLabels = {
-  CREATE: '创建检测单', START: '开始检测', SUBMIT: '提交检测结果', WITHDRAW: '撤回检测单',
+  CREATE: '创建检测单', UPDATE: '修改委托', START: '开始检测', SUBMIT: '提交检测结果', WITHDRAW: '撤回检测单',
   APPLY: '提交报告复核', ISSUE: '报告出具并存证', REJECT: '复核驳回',
-  CORRECT_APPLY: '申请报告更正', UPLOAD: '上传附件'
+  CORRECT_APPLY: '申请报告更正', UPLOAD: '上传附件', TIMEOUT: '超时撤回'
 }
 const detail = ref(null)
 
@@ -84,6 +91,7 @@ async function load() {
 }
 
 async function openCreate() {
+  editingId.value = null
   Object.assign(form, {
     vehicleId: null,
     templateId: null,
@@ -91,7 +99,7 @@ async function openCreate() {
     remark: ''
   })
   if (!vehicleOptions.value.length) {
-    const page = await listVehicles({ page: 1, size: 100 })
+    const page = await listVehicles({ page: 1, size: 100, enabled: true })
     vehicleOptions.value = page.records
   }
   if (!templateOptions.value.length) {
@@ -103,7 +111,57 @@ async function openCreate() {
   dialogVisible.value = true
 }
 
+function canEditOrder(row) {
+  return row.status === 'PENDING' && (['OPERATOR', 'ADMIN'].includes(auth.role) ||
+    (auth.role === 'DEALER' && row.dealerId === auth.user?.userId))
+}
+
+async function openEdit(row) {
+  if (!inspectorOptions.value.length) {
+    inspectorOptions.value = await listUsersByRole('INSPECTOR')
+  }
+  editingId.value = row.id
+  Object.assign(form, { inspectorId: row.inspectorId, remark: row.remark })
+  dialogVisible.value = true
+}
+
+async function uploadOrders(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  let records
+  try {
+    records = JSON.parse(await file.text())
+    if (!Array.isArray(records) || records.length < 1 || records.length > 50) {
+      throw new Error('请选择包含 1 至 50 条检测委托的 JSON 数组')
+    }
+  } catch (error) {
+    ElMessage.error(error.message)
+    return
+  }
+  importing.value = true
+  try {
+    const created = await importInspections(records)
+    ElMessage.success('已导入 ' + created.length + ' 张检测单')
+    query.page = 1
+    await load()
+  } finally {
+    importing.value = false
+  }
+}
+
 async function save() {
+  if (editingId.value) {
+    if (!form.inspectorId) {
+      ElMessage.warning('请选择检测师')
+      return
+    }
+    await updateInspection(editingId.value, { inspectorId: form.inspectorId, remark: form.remark })
+    ElMessage.success('委托已更新')
+    dialogVisible.value = false
+    await load()
+    return
+  }
   if (!form.vehicleId || !form.templateId || !form.inspectorId) {
     ElMessage.warning('请选择车辆、模板和检测师')
     return
@@ -142,7 +200,8 @@ function canFill(row) {
 }
 
 function canGenerate(row) {
-  return row.status === 'PENDING_REPORT' && ['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role)
+  return row.status === 'PENDING_REPORT' &&
+    (auth.role === 'OPERATOR' || (isInspector.value && row.inspectorId === auth.user?.userId))
 }
 
 async function doGenerate(row) {
@@ -153,6 +212,29 @@ async function doGenerate(row) {
   const result = await generateReport(row.id, '检测完成，申请出具报告')
   ElMessage.success(`报告 ${result.reportNo} 已生成，总分 ${result.totalScore}，等待复核`)
   load()
+}
+
+async function doGenerateBatch() {
+  const orders = [...selected.value]
+  if (!orders.length) return
+  generating.value = true
+  try {
+    const results = await generateReports(orders.map(row => row.id), '检测完成，批量提交复核')
+    const failures = results.filter(result => result.error)
+    const successes = results.length - failures.length
+    if (failures.length) {
+      const details = failures.map(result => {
+        const order = orders.find(row => row.id === result.orderId)
+        return order.orderNo + ' ' + result.error
+      })
+      await ElMessageBox.alert('已生成 ' + successes + ' 份。' + details.join('；'), '批量生成结果')
+    } else {
+      ElMessage.success('已生成 ' + successes + ' 份报告并提交复核')
+    }
+  } finally {
+    generating.value = false
+    await load()
+  }
 }
 
 function openReport(row) {
@@ -211,10 +293,20 @@ onMounted(load)
         />
         <el-button type="primary" plain @click="query.page = 1; load()">查询</el-button>
       </div>
-      <el-button v-if="canCreate" type="primary" @click="openCreate">新建检测单</el-button>
+      <div>
+        <el-button v-if="['INSPECTOR', 'OPERATOR'].includes(auth.role)" :disabled="!selected.length"
+          :loading="generating" @click="doGenerateBatch">批量生成报告</el-button>
+        <el-tooltip content="JSON 数组，每条含 vehicleId、templateId、inspectorId，可选 remark">
+          <el-button v-if="canManageOrders" :loading="importing" @click="importInput?.click()">导入检测单</el-button>
+        </el-tooltip>
+        <input ref="importInput" type="file" accept=".json,application/json" hidden @change="uploadOrders" />
+        <el-button v-if="canCreate" type="primary" @click="openCreate">新建检测单</el-button>
+      </div>
     </div>
 
-    <el-table v-loading="loading" :data="rows" stripe height="520">
+    <el-table v-loading="loading" :data="rows" stripe height="520" @selection-change="selected = $event">
+      <el-table-column v-if="['INSPECTOR', 'OPERATOR'].includes(auth.role)"
+        type="selection" width="42" :selectable="canGenerate" />
       <el-table-column prop="orderNo" label="检测单号" width="165" />
       <el-table-column label="车辆" min-width="220">
         <template #default="{ row }">
@@ -232,6 +324,7 @@ onMounted(load)
       <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+          <el-button v-if="canEditOrder(row)" link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button v-if="canStart(row)" link type="warning" @click="doStart(row)">开始检测</el-button>
           <el-button v-if="canFill(row)" link type="primary" @click="goFill(row)">录入</el-button>
           <el-button v-if="canSubmit(row)" link type="success" @click="doSubmit(row)">提交</el-button>
@@ -252,9 +345,9 @@ onMounted(load)
       />
     </div>
 
-    <el-dialog v-model="dialogVisible" title="新建检测单" width="560px">
+    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑检测委托' : '新建检测单'" width="560px">
       <el-form :model="form" label-width="96px">
-        <el-form-item label="车辆">
+        <el-form-item v-if="!editingId" label="车辆">
           <el-select v-model="form.vehicleId" filterable placeholder="选择车辆" style="width: 100%">
             <el-option
               v-for="vehicle in vehicleOptions"
@@ -264,7 +357,7 @@ onMounted(load)
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="检测模板">
+        <el-form-item v-if="!editingId" label="检测模板">
           <el-select v-model="form.templateId" placeholder="选择模板" style="width: 100%">
             <el-option v-for="template in templateOptions" :key="template.id" :label="template.name" :value="template.id" />
           </el-select>
@@ -285,7 +378,7 @@ onMounted(load)
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="save">创建</el-button>
+        <el-button type="primary" @click="save">{{ editingId ? "保存" : "创建" }}</el-button>
       </template>
     </el-dialog>
 

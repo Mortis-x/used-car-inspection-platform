@@ -2,12 +2,19 @@ package com.usedcar.platform.evidence;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.usedcar.platform.evidence.dto.DefectEntry;
 import com.usedcar.platform.evidence.dto.ReportSnapshot;
+import com.usedcar.platform.inspection.InspectionItem;
+import com.usedcar.platform.attachment.Attachment;
+import com.usedcar.platform.report.InspectionReport;
+import com.usedcar.platform.vehicle.Vehicle;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.text.Normalizer;
@@ -69,6 +76,81 @@ public class Canonicalizer {
 
     public String canonicalizeAndHash(ReportSnapshot snapshot) {
         return HashChain.sha256Hex(canonicalize(snapshot));
+    }
+
+    /** V2 includes report metadata and every displayed vehicle and inspection field. */
+    public String canonicalizeReport(ReportSnapshot snapshot, InspectionReport report, Vehicle vehicle,
+                                     List<InspectionItem> items, List<Attachment> attachments) {
+        ObjectNode root = readSnapshot(canonicalize(snapshot));
+        root.put("snapshotVersion", 2);
+        root.put("version", report.getVersion());
+        root.put("orderId", report.getOrderId());
+        root.put("vehicleId", report.getVehicleId());
+        root.put("plateNo", vehicle.getPlateNo());
+        root.put("brand", vehicle.getBrand());
+        root.put("model", vehicle.getModel());
+        root.put("color", vehicle.getColor());
+        root.put("firstRegDate", vehicle.getFirstRegDate() == null ? null : vehicle.getFirstRegDate().toString());
+        root.put("transferCount", vehicle.getTransferCount());
+        var entries = root.putArray("inspectionItems");
+        items.stream().sorted(Comparator.comparing(InspectionItem::getSort, Comparator.nullsLast(Integer::compareTo))
+                        .thenComparing(InspectionItem::getId))
+                .forEach(item -> {
+                    ObjectNode entry = entries.addObject();
+                    entry.put("id", item.getId());
+                    entry.put("category", item.getCategory());
+                    entry.put("itemCode", item.getItemCode());
+                    entry.put("itemName", item.getItemName());
+                    entry.put("weight", item.getWeight());
+                    entry.put("score", item.getScore());
+                    entry.put("defectLevel", item.getDefectLevel());
+                    entry.put("defectDeduct", item.getDefectDeduct());
+                    entry.put("remark", item.getRemark());
+                    entry.put("sort", item.getSort());
+                });
+        var files = root.putArray("attachments");
+        attachments.stream().sorted(Comparator.comparing(Attachment::getId)).forEach(attachment -> {
+            ObjectNode file = files.addObject();
+            file.put("id", attachment.getId());
+            file.put("itemId", attachment.getItemId());
+            file.put("fileName", attachment.getFileName());
+            file.put("contentType", attachment.getContentType());
+            file.put("fileSize", attachment.getFileSize());
+            file.put("status", attachment.getStatus());
+            file.put("originHash", attachment.getOriginHash());
+            file.put("objectHash", attachment.getObjectHash());
+        });
+        return root.toString();
+    }
+
+    public ObjectNode readSnapshot(String json) {
+        try {
+            JsonNode node = MAPPER.readTree(json);
+            if (node instanceof ObjectNode snapshot) {
+                return snapshot;
+            }
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("报告存证快照格式无效", e);
+        }
+        throw new IllegalArgumentException("报告存证快照格式无效");
+    }
+
+    public List<InspectionItem> readItems(ObjectNode snapshot) {
+        List<InspectionItem> items = new ArrayList<>();
+        snapshot.path("inspectionItems").forEach(node -> items.add(MAPPER.convertValue(node, InspectionItem.class)));
+        return items;
+    }
+
+    public void restoreVehicle(Vehicle vehicle, ObjectNode snapshot) {
+        vehicle.setVin(snapshot.path("vin").asText());
+        vehicle.setMileage(snapshot.path("mileage").asInt());
+        vehicle.setPlateNo(snapshot.path("plateNo").asText(null));
+        vehicle.setBrand(snapshot.path("brand").asText(null));
+        vehicle.setModel(snapshot.path("model").asText(null));
+        vehicle.setColor(snapshot.path("color").asText(null));
+        vehicle.setTransferCount(snapshot.path("transferCount").isNull() ? null : snapshot.path("transferCount").asInt());
+        String date = snapshot.path("firstRegDate").asText(null);
+        vehicle.setFirstRegDate(date == null ? null : LocalDate.parse(date));
     }
 
     private List<Map<String, Object>> defects(List<DefectEntry> entries) {

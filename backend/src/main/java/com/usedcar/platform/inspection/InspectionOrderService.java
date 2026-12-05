@@ -82,15 +82,16 @@ public class InspectionOrderService {
     @Transactional
     public InspectionOrder create(CreateOrderRequest request) {
         UserPrincipal principal = AuthContext.require();
+        vehicleMapper.lockById(request.vehicleId());
         Vehicle vehicle = vehicleMapper.selectById(request.vehicleId());
         if (vehicle == null) {
             throw new BizException(404, "车辆不存在，请先建档");
         }
-        templateService.get(request.templateId());
-        User inspector = userMapper.selectById(request.inspectorId());
-        if (inspector == null || !Role.INSPECTOR.name().equals(inspector.getRole())) {
-            throw new BizException("请选择有效的检测师");
+        if (!Boolean.TRUE.equals(vehicle.getEnabled())) {
+            throw new BizException("该车辆已停用，无法创建检测单");
         }
+        templateService.get(request.templateId());
+        validateInspector(request.inspectorId());
 
         InspectionOrder order = new InspectionOrder();
         order.setOrderNo(nextOrderNo());
@@ -125,8 +126,48 @@ public class InspectionOrderService {
     }
 
     @Transactional
+    public List<InspectionOrder> importOrders(List<CreateOrderRequest> rows) {
+        if (rows.stream().distinct().count() != rows.size()) {
+            throw new BizException("导入文件包含重复的检测委托");
+        }
+        // Lock vehicles in the same order across overlapping batches.
+        rows.stream().map(CreateOrderRequest::vehicleId).distinct().sorted()
+                .forEach(vehicleMapper::lockById);
+        return rows.stream().map(this::create).toList();
+    }
+
+    @Transactional
+    public InspectionOrder updatePending(Long id, Long inspectorId, String remark) {
+        InspectionOrder order = requireOrderForUpdate(id);
+        UserPrincipal principal = AuthContext.require();
+        if (!principal.hasRole("OPERATOR", "ADMIN") && !Objects.equals(order.getDealerId(), principal.id())) {
+            throw new BizException(403, "只能编辑自己创建的待检测委托");
+        }
+        if (!OrderStatus.PENDING.name().equals(order.getStatus())) {
+            throw new BizException("只有待检测的委托可以修改指派和备注");
+        }
+        validateInspector(inspectorId);
+        orderMapper.update(null, Wrappers.<InspectionOrder>lambdaUpdate()
+                .eq(InspectionOrder::getId, id)
+                .set(InspectionOrder::getInspectorId, inspectorId)
+                .set(InspectionOrder::getRemark, remark));
+        order.setInspectorId(inspectorId);
+        order.setRemark(remark);
+        auditLogService.record("UPDATE", "ORDER", id, "更新检测师或委托备注");
+        return order;
+    }
+
+    private void validateInspector(Long id) {
+        User inspector = userMapper.selectById(id);
+        if (inspector == null || !Role.INSPECTOR.name().equals(inspector.getRole()) ||
+                !Integer.valueOf(1).equals(inspector.getStatus())) {
+            throw new BizException("请选择已启用的检测师");
+        }
+    }
+
+    @Transactional
     public InspectionOrder start(Long id) {
-        InspectionOrder order = requireOrder(id);
+        InspectionOrder order = requireOrderForUpdate(id);
         requireAssignee(order);
         if (!OrderStatus.PENDING.name().equals(order.getStatus())) {
             throw new BizException("只有待检测状态可以开始检测");
@@ -139,7 +180,7 @@ public class InspectionOrderService {
 
     @Transactional
     public InspectionOrder submit(Long id) {
-        InspectionOrder order = requireOrder(id);
+        InspectionOrder order = requireOrderForUpdate(id);
         requireAssignee(order);
         if (!OrderStatus.INSPECTING.name().equals(order.getStatus())) {
             throw new BizException("只有检测中的检测单可以提交");
@@ -160,7 +201,7 @@ public class InspectionOrderService {
 
     @Transactional
     public InspectionOrder withdraw(Long id, String reason) {
-        InspectionOrder order = requireOrder(id);
+        InspectionOrder order = requireOrderForUpdate(id);
         UserPrincipal principal = AuthContext.require();
         boolean allowed = principal.hasRole(Role.OPERATOR.name(), Role.ADMIN.name())
                 || Objects.equals(order.getDealerId(), principal.id())
@@ -168,9 +209,9 @@ public class InspectionOrderService {
         if (!allowed) {
             throw new BizException(403, "无权撤回该检测单");
         }
-        if (OrderStatus.ISSUED.name().equals(order.getStatus())
-                || OrderStatus.WITHDRAWN.name().equals(order.getStatus())) {
-            throw new BizException("已出具报告或已撤回的检测单不能再撤回");
+        if (List.of(OrderStatus.ISSUED.name(), OrderStatus.WITHDRAWN.name(),
+                OrderStatus.PENDING_APPROVAL.name()).contains(order.getStatus())) {
+            throw new BizException("待复核、已出报告或已撤回的检测单不能直接撤回");
         }
         order.setStatus(OrderStatus.WITHDRAWN.name());
         order.setWithdrawReason(reason);
@@ -185,7 +226,7 @@ public class InspectionOrderService {
      */
     @Transactional
     public InspectionItem updateItem(Long orderId, Long itemId, ItemUpdateRequest request) {
-        InspectionOrder order = requireOrder(orderId);
+        InspectionOrder order = requireOrderForUpdate(orderId);
         requireAssignee(order);
         if (!OrderStatus.INSPECTING.name().equals(order.getStatus())) {
             throw new BizException("只有检测中状态可以录入检测项");
@@ -207,6 +248,14 @@ public class InspectionOrderService {
         item.setDefectDeduct(request.defectLevel() == null ? null : LEVEL_DEDUCT[request.defectLevel()]);
         itemMapper.updateById(item);
         return item;
+    }
+
+    private InspectionOrder requireOrderForUpdate(Long id) {
+        InspectionOrder order = orderMapper.selectForUpdate(id);
+        if (order == null) {
+            throw new BizException(404, "检测单不存在");
+        }
+        return order;
     }
 
     private InspectionOrder requireOrder(Long id) {

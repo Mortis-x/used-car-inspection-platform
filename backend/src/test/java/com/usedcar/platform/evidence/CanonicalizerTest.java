@@ -90,6 +90,37 @@ class CanonicalizerTest {
         assertThat(json).contains("\"issuedAt\":\"2025-03-12T08:20:03Z\"}");
     }
 
+    @Test
+    @DisplayName("新版存证覆盖单项分数、车辆展示字段与附件对象指纹")
+    void versionTwoCoversDetailedReportFields() {
+        var snapshot = snapshot(68000, List.of());
+        var report = new com.usedcar.platform.report.InspectionReport();
+        report.setVersion(1);
+        var vehicle = new com.usedcar.platform.vehicle.Vehicle();
+        vehicle.setPlateNo("沪A12345");
+        var item = new com.usedcar.platform.inspection.InspectionItem();
+        item.setId(1L);
+        item.setSort(1);
+        item.setScore(90);
+        var attachment = new com.usedcar.platform.attachment.Attachment();
+        attachment.setId(1L);
+        attachment.setObjectHash("original");
+        String baseline = canonicalizer.canonicalizeReport(snapshot, report, vehicle, List.of(item), List.of(attachment));
+
+        item.setScore(80);
+        assertThat(canonicalizer.canonicalizeReport(snapshot, report, vehicle, List.of(item), List.of(attachment)))
+                .isNotEqualTo(baseline);
+        item.setScore(90);
+        vehicle.setPlateNo("沪A12346");
+        assertThat(canonicalizer.canonicalizeReport(snapshot, report, vehicle, List.of(item), List.of(attachment)))
+                .isNotEqualTo(baseline);
+        vehicle.setPlateNo("沪A12345");
+        attachment.setObjectHash("changed");
+        assertThat(canonicalizer.canonicalizeReport(snapshot, report, vehicle, List.of(item), List.of(attachment)))
+                .isNotEqualTo(baseline);
+        assertThat(canonicalizer.readItems(canonicalizer.readSnapshot(baseline)).getFirst().getScore()).isEqualTo(90);
+    }
+
     private ReportSnapshot snapshot(int mileage, List<DefectEntry> defects) {
         return new ReportSnapshot(
                 "RPT-20250312-0087",

@@ -70,6 +70,8 @@ const todos = computed(() => {
   const push = (count, label, sub, path, level) => {
     if (count > 0) list.push({ count, label, sub, path, level })
   }
+  push(s.overdueApprovals, '复核已超时', '请处理待复核报告', '/approvals', 'red')
+  push(s.overdueDisputes, '纠纷处理已超时', '请核对材料并处理案件', '/disputes', 'red')
   if (['INSPECTOR', 'ADMIN'].includes(auth.role)) {
     push(s.inspecting, '有检测单待录入', '检测师现场录入检测项并上传照片', '/inspections', 'blue')
     push(s.pendingReport, '有检测单待出报告', '必填项已完成，可生成报告并写入存证链', '/inspections', 'amber')

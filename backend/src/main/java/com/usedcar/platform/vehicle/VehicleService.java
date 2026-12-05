@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.usedcar.platform.audit.AuditLogService;
 import com.usedcar.platform.auth.AuthContext;
+import com.usedcar.platform.auth.Role;
 import com.usedcar.platform.common.BizException;
 import com.usedcar.platform.vehicle.dto.MaintenanceRequest;
 import com.usedcar.platform.vehicle.dto.VehicleSaveRequest;
@@ -11,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Locale;
 
 @Service
 public class VehicleService {
@@ -27,9 +29,10 @@ public class VehicleService {
         this.auditLogService = auditLogService;
     }
 
-    public Page<Vehicle> page(String keyword, long pageNum, long pageSize) {
+    public Page<Vehicle> page(String keyword, Boolean enabled, long pageNum, long pageSize) {
         Page<Vehicle> page = new Page<>(pageNum, pageSize);
         return vehicleMapper.selectPage(page, Wrappers.<Vehicle>lambdaQuery()
+                .eq(enabled != null, Vehicle::getEnabled, enabled)
                 .and(keyword != null && !keyword.isBlank(), wrapper -> wrapper
                         .like(Vehicle::getVin, keyword)
                         .or().like(Vehicle::getPlateNo, keyword)
@@ -48,10 +51,15 @@ public class VehicleService {
 
     @Transactional
     public Vehicle create(VehicleSaveRequest request) {
-        ensureVinUnique(request.vin(), null);
+        ensureVinUnique(normalizeVin(request.vin()), null);
         Vehicle vehicle = new Vehicle();
         apply(vehicle, request);
-        vehicle.setCreatedBy(AuthContext.userId());
+        var principal = AuthContext.require();
+        vehicle.setCreatedBy(principal.id());
+        if (principal.hasRole(Role.DEALER.name())) {
+            vehicle.setDealerId(principal.id());
+        }
+        vehicle.setEnabled(true);
         vehicleMapper.insert(vehicle);
         auditLogService.record("CREATE", "VEHICLE", vehicle.getId(),
                 "建档 " + vehicle.getBrand() + " " + vehicle.getModel());
@@ -61,10 +69,33 @@ public class VehicleService {
     @Transactional
     public Vehicle update(Long id, VehicleSaveRequest request) {
         Vehicle vehicle = get(id);
-        ensureVinUnique(request.vin(), id);
+        ensureVinUnique(normalizeVin(request.vin()), id);
         apply(vehicle, request);
         vehicleMapper.updateById(vehicle);
         auditLogService.record("UPDATE", "VEHICLE", id, "修改车辆档案");
+        return vehicle;
+    }
+
+    @Transactional
+    public List<Vehicle> importVehicles(List<VehicleSaveRequest> rows) {
+        return rows.stream().map(this::create).toList();
+    }
+
+    @Transactional
+    public Vehicle setEnabled(Long id, boolean enabled, String reason) {
+        vehicleMapper.lockById(id);
+        Vehicle vehicle = get(id);
+        var principal = AuthContext.require();
+        if (principal.hasRole(Role.DEALER.name()) && !principal.id().equals(vehicle.getDealerId())) {
+            throw new BizException(403, "只能变更本车商车辆的状态");
+        }
+        if (Boolean.valueOf(enabled).equals(vehicle.getEnabled())) {
+            return vehicle;
+        }
+        vehicleMapper.update(null, Wrappers.<Vehicle>lambdaUpdate()
+                .eq(Vehicle::getId, id).set(Vehicle::getEnabled, enabled));
+        vehicle.setEnabled(enabled);
+        auditLogService.record(enabled ? "ENABLE" : "DISABLE", "VEHICLE", id, reason);
         return vehicle;
     }
 
@@ -99,8 +130,12 @@ public class VehicleService {
         }
     }
 
+    private String normalizeVin(String vin) {
+        return vin.strip().toUpperCase(Locale.ROOT);
+    }
+
     private void apply(Vehicle vehicle, VehicleSaveRequest request) {
-        vehicle.setVin(request.vin().trim());
+        vehicle.setVin(normalizeVin(request.vin()));
         vehicle.setPlateNo(request.plateNo());
         vehicle.setBrand(request.brand());
         vehicle.setModel(request.model());
