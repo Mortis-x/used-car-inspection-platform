@@ -95,8 +95,11 @@ public class IntentionService {
         if (!"PENDING".equals(intention.getStatus())) {
             throw new BizException("当前状态不支持接受");
         }
+        Long vehicleId = vehicleIdOf(intention);
+        ensureNotSold(vehicleId, intention.getId());
         intention.setStatus("ACCEPTED");
         intentionOrderMapper.updateById(intention);
+        closeOtherOpenForVehicle(vehicleId, intention.getId());
         auditLogService.record("UPDATE", "INTENTION", id, "车商接受意向");
         return intention;
     }
@@ -124,8 +127,11 @@ public class IntentionService {
         if (!"COUNTERED".equals(intention.getStatus())) {
             throw new BizException("当前没有待确认的车商还价");
         }
+        Long vehicleId = vehicleIdOf(intention);
+        ensureNotSold(vehicleId, intention.getId());
         intention.setStatus("ACCEPTED");
         intentionOrderMapper.updateById(intention);
+        closeOtherOpenForVehicle(vehicleId, intention.getId());
         auditLogService.record("UPDATE", "INTENTION", id, "买家接受车商还价，意向成交");
         return intention;
     }
@@ -165,6 +171,46 @@ public class IntentionService {
             throw new BizException(404, "意向单不存在");
         }
         return intention;
+    }
+
+    /** 意向单对应的车辆 */
+    private Long vehicleIdOf(IntentionOrder intention) {
+        InspectionReport report = reportMapper.selectById(intention.getReportId());
+        if (report == null || report.getVehicleId() == null) {
+            throw new BizException("意向单对应的报告或车辆不存在");
+        }
+        return report.getVehicleId();
+    }
+
+    /**
+     * 同一辆车只允许成交一次。
+     * 对车辆下的意向行加锁后检查是否已有其他成交记录，避免两个买家同时被接受。
+     */
+    private void ensureNotSold(Long vehicleId, Long selfId) {
+        Long soldId = intentionOrderMapper.findSaleForUpdate(vehicleId);
+        if (soldId != null && !Objects.equals(soldId, selfId)) {
+            throw new BizException("该车辆已有成交意向，不能重复成交");
+        }
+    }
+
+    /** 成交后自动关闭同一车辆下其他待响应/已还价的意向 */
+    private void closeOtherOpenForVehicle(Long vehicleId, Long selfId) {
+        List<Long> openIds = intentionOrderMapper.selectOpenForVehicle(vehicleId);
+        if (openIds == null) {
+            return;
+        }
+        for (Long openId : openIds) {
+            if (Objects.equals(openId, selfId)) {
+                continue;
+            }
+            IntentionOrder other = intentionOrderMapper.selectById(openId);
+            if (other == null) {
+                continue;
+            }
+            other.setStatus("CANCELLED");
+            intentionOrderMapper.updateById(other);
+            auditLogService.record("UPDATE", "INTENTION", openId, "车辆已成交，系统自动关闭该意向");
+        }
     }
 
     private void requireBuyerOwner(IntentionOrder intention) {
