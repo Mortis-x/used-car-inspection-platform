@@ -10,6 +10,7 @@ public record OrderDetail(
         InspectionOrder order,
         Vehicle vehicle,
         List<InspectionItem> items,
-        String statusLabel
+        String statusLabel,
+        String returnOpinion
 ) {
 }

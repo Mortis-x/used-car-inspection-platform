@@ -28,8 +28,8 @@ const activeMenu = computed(() => route.path)
 
 async function handleLogout() {
   await ElMessageBox.confirm('确定退出登录吗？', '提示', { type: 'warning' })
-  auth.logout()
-  router.push('/login')
+  const failure = await router.push('/login')
+  if (!failure) auth.logout()
 }
 </script>
 
@@ -73,7 +73,7 @@ async function handleLogout() {
         </div>
       </el-header>
       <el-main class="main">
-        <router-view />
+        <router-view :key="route.path" />
       </el-main>
     </el-container>
   </el-container>

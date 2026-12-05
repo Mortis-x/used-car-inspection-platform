@@ -25,7 +25,7 @@ public interface DisputeCaseMapper extends BaseMapper<DisputeCase> {
             left join sys_user a on a.id = d.arbitrator_id
             <where>
               <if test="status != null and status != ''">d.status = #{status}</if>
-              <if test="applicantId != null">d.applicant_id = #{applicantId}</if>
+              <if test="applicantId != null">and d.applicant_id = #{applicantId}</if>
             </where>
             order by d.id desc
             </script>

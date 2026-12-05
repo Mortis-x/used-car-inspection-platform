@@ -30,7 +30,7 @@ public class ApprovalTask {
 
     private String applyReason;
 
-    /** 审批载荷 JSON；报告更正场景存放拟修改的检测项列表 */
+    /** 审批材料快照；历史更正任务可为拟修改项列表 */
     private String payload;
 
     private Long approveUserId;

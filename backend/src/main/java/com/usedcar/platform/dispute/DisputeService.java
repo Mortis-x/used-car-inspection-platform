@@ -5,7 +5,6 @@ import com.usedcar.platform.attachment.Attachment;
 import com.usedcar.platform.attachment.AttachmentMapper;
 import com.usedcar.platform.audit.AuditLogService;
 import com.usedcar.platform.auth.AuthContext;
-import com.usedcar.platform.auth.Role;
 import com.usedcar.platform.auth.UserPrincipal;
 import com.usedcar.platform.common.BizException;
 import com.usedcar.platform.dispute.dto.AddEvidenceRequest;
@@ -31,7 +30,7 @@ import java.util.Objects;
 @Service
 public class DisputeService {
 
-    private static final List<String> ARBITRATOR_ROLES = List.of("ARBITRATOR", "OPERATOR", "ADMIN");
+    private static final List<String> CASE_VIEWER_ROLES = List.of("ARBITRATOR", "OPERATOR", "ADMIN");
 
     private final DisputeCaseMapper disputeCaseMapper;
     private final DisputeEvidenceMapper disputeEvidenceMapper;
@@ -62,7 +61,7 @@ public class DisputeService {
 
     public List<DisputeRow> list(String status) {
         UserPrincipal principal = AuthContext.require();
-        Long applicantId = ARBITRATOR_ROLES.contains(principal.role()) ? null : principal.id();
+        Long applicantId = CASE_VIEWER_ROLES.contains(principal.role()) ? null : principal.id();
         return disputeCaseMapper.selectRows(status, applicantId);
     }
 
@@ -70,7 +69,7 @@ public class DisputeService {
     public DisputeCase create(CreateDisputeRequest request) {
         InspectionReport report = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
                 .eq(InspectionReport::getReportNo, request.reportNo())
-                .last("limit 1"));
+                .last("limit 1 for update"));
         if (report == null || !"ACTIVE".equals(report.getStatus())) {
             throw new BizException("只有已生效报告可以发起纠纷举证");
         }
@@ -117,7 +116,7 @@ public class DisputeService {
         DisputeCase dispute = require(id);
         UserPrincipal principal = AuthContext.require();
         boolean allowed = Objects.equals(dispute.getApplicantId(), principal.id())
-                || ARBITRATOR_ROLES.contains(principal.role());
+                || CASE_VIEWER_ROLES.contains(principal.role());
         if (!allowed) {
             throw new BizException(403, "无权查看该纠纷案件");
         }
@@ -147,7 +146,7 @@ public class DisputeService {
 
     @Transactional
     public DisputeCase claim(Long id) {
-        DisputeCase dispute = require(id);
+        DisputeCase dispute = lockCase(id);
         if (!"OPEN".equals(dispute.getStatus())) {
             throw new BizException("该案件已受理或已裁决");
         }
@@ -160,10 +159,10 @@ public class DisputeService {
 
     @Transactional
     public DisputeEvidence addEvidence(Long id, AddEvidenceRequest request) {
-        DisputeCase dispute = require(id);
+        DisputeCase dispute = lockCase(id);
         UserPrincipal principal = AuthContext.require();
         boolean applicant = Objects.equals(dispute.getApplicantId(), principal.id());
-        boolean arbitrator = ARBITRATOR_ROLES.contains(principal.role());
+        boolean arbitrator = canHandle(dispute, principal);
         if (!applicant && !arbitrator) {
             throw new BizException(403, "无权提交该案件材料");
         }
@@ -247,9 +246,12 @@ public class DisputeService {
 
     @Transactional
     public DisputeCase resolve(Long id, ResolveDisputeRequest request) {
-        DisputeCase dispute = require(id);
-        if (List.of("RESOLVED", "CLOSED").contains(dispute.getStatus())) {
-            throw new BizException("该案件已裁决或已关闭");
+        DisputeCase dispute = lockCase(id);
+        if (!"ARBITRATING".equals(dispute.getStatus())) {
+            throw new BizException("仅已受理且未结案的纠纷可以裁决");
+        }
+        if (!Objects.equals(dispute.getArbitratorId(), AuthContext.userId())) {
+            throw new BizException(403, "请由受理该案的仲裁员处理");
         }
         String result = request.result().toUpperCase();
         if (!Arrays.asList("SUPPORTED", "REJECTED").contains(result)) {
@@ -258,7 +260,6 @@ public class DisputeService {
         dispute.setStatus("RESOLVED");
         dispute.setResult(result);
         dispute.setConclusion(request.conclusion());
-        dispute.setArbitratorId(AuthContext.userId());
         disputeCaseMapper.updateById(dispute);
         auditLogService.record("UPDATE", "DISPUTE", id,
                 "裁决完成：" + ("SUPPORTED".equals(result) ? "支持申请人" : "驳回申请"));
@@ -267,10 +268,10 @@ public class DisputeService {
 
     @Transactional
     public DisputeCase close(Long id) {
-        DisputeCase dispute = require(id);
+        DisputeCase dispute = lockCase(id);
         UserPrincipal principal = AuthContext.require();
         boolean applicant = Objects.equals(dispute.getApplicantId(), principal.id());
-        boolean arbitrator = ARBITRATOR_ROLES.contains(principal.role());
+        boolean arbitrator = canHandle(dispute, principal);
         if (!applicant && !arbitrator) {
             throw new BizException(403, "无权关闭该纠纷案件");
         }
@@ -293,6 +294,18 @@ public class DisputeService {
         evidence.setContent(content);
         evidence.setSubmittedBy(dispute.getApplicantId());
         disputeEvidenceMapper.insert(evidence);
+    }
+
+    private boolean canHandle(DisputeCase dispute, UserPrincipal principal) {
+        return principal.hasRole("ADMIN") || (principal.hasRole("ARBITRATOR")
+                && (dispute.getArbitratorId() == null || Objects.equals(dispute.getArbitratorId(), principal.id())));
+    }
+
+    private DisputeCase lockCase(Long id) {
+        DisputeCase dispute = disputeCaseMapper.selectOne(Wrappers.<DisputeCase>lambdaQuery()
+                .eq(DisputeCase::getId, id).last("for update"));
+        if (dispute == null) throw new BizException(404, "纠纷案件不存在");
+        return dispute;
     }
 
     private DisputeCase require(Long id) {

@@ -16,9 +16,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import jakarta.validation.Valid;
 
 @RestController
 @RequestMapping("/api/approvals")
+@RequireRole({"OPERATOR"})
 public class ApprovalController {
 
     private final ApprovalService approvalService;
@@ -34,10 +36,15 @@ public class ApprovalController {
         return ApiResponse.ok(approvalService.list(status));
     }
 
+    @GetMapping("/{id}")
+    public ApiResponse<ApprovalService.Detail> detail(@PathVariable Long id) {
+        return ApiResponse.ok(approvalService.detail(id));
+    }
+
     @PostMapping("/{id}/approve")
     @RequireRole({"OPERATOR"})
     public ApiResponse<InspectionReport> approve(@PathVariable Long id,
-                                                 @RequestBody(required = false) ApprovalRequest request) {
+                                                 @Valid @RequestBody(required = false) ApprovalRequest request) {
         String opinion = request == null ? null : request.opinion();
         return ApiResponse.ok(reportService.approve(id, opinion));
     }
@@ -45,7 +52,7 @@ public class ApprovalController {
     @PostMapping("/{id}/reject")
     @RequireRole({"OPERATOR"})
     public ApiResponse<?> reject(@PathVariable Long id,
-                                 @RequestBody(required = false) ApprovalRequest request) {
+                                 @Valid @RequestBody(required = false) ApprovalRequest request) {
         String opinion = request == null ? null : request.opinion();
         if (opinion == null || opinion.isBlank()) {
             throw new BizException("驳回必须填写审批意见");

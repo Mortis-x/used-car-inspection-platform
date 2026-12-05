@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/api/public/verify")
+@RequestMapping({"/api/public/verify", "/api/evidence/verify"})
 public class PublicVerifyController {
 
     private final PublicVerifyService publicVerifyService;

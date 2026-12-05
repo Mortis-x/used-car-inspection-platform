@@ -1,8 +1,7 @@
 package com.usedcar.platform.report;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.usedcar.platform.approval.ReviewMaterial;
 import com.usedcar.platform.approval.ApprovalTask;
 import com.usedcar.platform.approval.ApprovalTaskMapper;
 import com.usedcar.platform.audit.AuditLogService;
@@ -13,6 +12,7 @@ import com.usedcar.platform.common.RedisLockService;
 import com.usedcar.platform.evidence.Canonicalizer;
 import com.usedcar.platform.evidence.EvidenceService;
 import com.usedcar.platform.evidence.HashChain;
+import com.usedcar.platform.evidence.FullReportSnapshot;
 import com.usedcar.platform.evidence.dto.DefectEntry;
 import com.usedcar.platform.evidence.dto.ReportSnapshot;
 import com.usedcar.platform.inspection.InspectionItem;
@@ -20,6 +20,7 @@ import com.usedcar.platform.inspection.InspectionItemMapper;
 import com.usedcar.platform.inspection.InspectionOrder;
 import com.usedcar.platform.inspection.InspectionOrderMapper;
 import com.usedcar.platform.inspection.OrderStatus;
+import com.usedcar.platform.intention.IntentionOrderMapper;
 import com.usedcar.platform.report.dto.CorrectionRequest;
 import com.usedcar.platform.report.dto.ReportBundle;
 import com.usedcar.platform.report.dto.ReportDetail;
@@ -30,6 +31,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -45,10 +47,9 @@ import java.util.concurrent.ThreadLocalRandom;
 @Service
 public class ReportService {
 
-    private static final long BASE_PRICE_CENTS = 12_000_000L;
     private static final int[] LEVEL_DEDUCT = {0, 3, 6, 10};
-    private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private final IntentionOrderMapper intentionMapper;
     private final InspectionReportMapper reportMapper;
     private final InspectionOrderMapper orderMapper;
     private final InspectionItemMapper itemMapper;
@@ -56,6 +57,7 @@ public class ReportService {
     private final ApprovalTaskMapper approvalTaskMapper;
     private final EvidenceService evidenceService;
     private final Canonicalizer canonicalizer;
+    private final FullReportSnapshot fullSnapshot;
     private final RedisLockService redisLockService;
     private final AuditLogService auditLogService;
     private final com.usedcar.platform.attachment.AttachmentService attachmentService;
@@ -64,22 +66,26 @@ public class ReportService {
     private int reportValidDays;
 
     public ReportService(InspectionReportMapper reportMapper,
+                         IntentionOrderMapper intentionMapper,
                          InspectionOrderMapper orderMapper,
                          InspectionItemMapper itemMapper,
                          VehicleMapper vehicleMapper,
                          ApprovalTaskMapper approvalTaskMapper,
                          EvidenceService evidenceService,
                          Canonicalizer canonicalizer,
+                         FullReportSnapshot fullSnapshot,
                          RedisLockService redisLockService,
                          AuditLogService auditLogService,
                          com.usedcar.platform.attachment.AttachmentService attachmentService) {
         this.reportMapper = reportMapper;
+        this.intentionMapper = intentionMapper;
         this.orderMapper = orderMapper;
         this.itemMapper = itemMapper;
         this.vehicleMapper = vehicleMapper;
         this.approvalTaskMapper = approvalTaskMapper;
         this.evidenceService = evidenceService;
         this.canonicalizer = canonicalizer;
+        this.fullSnapshot = fullSnapshot;
         this.redisLockService = redisLockService;
         this.auditLogService = auditLogService;
         this.attachmentService = attachmentService;
@@ -90,36 +96,35 @@ public class ReportService {
      */
     @Transactional
     public ReportBundle generate(Long orderId, String reason) {
-        InspectionOrder order = orderMapper.selectById(orderId);
+        InspectionOrder order = orderMapper.lockById(orderId);
         if (order == null) {
             throw new BizException(404, "检测单不存在");
         }
         if (!OrderStatus.PENDING_REPORT.name().equals(order.getStatus())) {
             throw new BizException("只有待出报告状态可以生成报告");
         }
-        Long exists = reportMapper.selectCount(Wrappers.<InspectionReport>lambdaQuery()
-                .eq(InspectionReport::getOrderId, orderId));
-        if (exists != null && exists > 0) {
+        UserPrincipal viewer = AuthContext.require();
+        if (!viewer.hasRole("OPERATOR", "ADMIN") && !Objects.equals(order.getInspectorId(), viewer.id())) {
+            throw new BizException(403, "只有被指派的检测师或平台运营员可以生成报告");
+        }
+        InspectionReport previous = latestForOrder(orderId);
+        if (previous != null && !"VOID".equals(previous.getStatus())) {
             throw new BizException("该检测单已生成报告，请勿重复生成");
         }
 
-        List<InspectionItem> items = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
-                .eq(InspectionItem::getOrderId, orderId)
-                .orderByAsc(InspectionItem::getSort));
+        List<InspectionItem> items = reviewItems(orderId);
         ScoringEngine.Result result = ScoringEngine.score(items);
-        long center = BASE_PRICE_CENTS * result.totalScore() / 100;
-        long priceLow = center * 92 / 100 / 1000 * 1000;
-        long priceHigh = center * 108 / 100 / 1000 * 1000;
+        ReportEstimate estimate = ReportEstimate.calculate(result.totalScore(), result.grade());
 
         InspectionReport report = new InspectionReport();
         report.setReportNo(nextReportNo());
         report.setOrderId(orderId);
         report.setVehicleId(order.getVehicleId());
-        report.setVersion(1);
+        report.setVersion(previous == null ? 1 : previous.getVersion() + 1);
         report.setTotalScore(result.totalScore());
         report.setGrade(result.grade());
-        report.setPriceLow(priceLow);
-        report.setPriceHigh(priceHigh);
+        report.setPriceLow(estimate.priceLow());
+        report.setPriceHigh(estimate.priceHigh());
         report.setStatus("DRAFT");
         report.setIssuedAt(LocalDateTime.now());
         report.setCreatedBy(AuthContext.userId());
@@ -133,6 +138,7 @@ public class ReportService {
         task.setApplyUserId(AuthContext.userId());
         task.setApplyTime(LocalDateTime.now());
         task.setApplyReason(reason);
+        task.setPayload(new ReviewMaterial(items, attachmentService.idsForOrder(orderId), List.of()).encode());
         approvalTaskMapper.insert(task);
 
         order.setStatus(OrderStatus.PENDING_APPROVAL.name());
@@ -142,22 +148,16 @@ public class ReportService {
                 "生成报告 " + report.getReportNo() + "，总分 " + report.getTotalScore() + "，提交复核");
 
         return new ReportBundle(report.getId(), report.getReportNo(), task.getId(),
-                report.getTotalScore(), report.getGrade(), priceLow, priceHigh,
+                report.getTotalScore(), report.getGrade(), estimate.priceLow(), estimate.priceHigh(),
                 result.categoryScores(), report.getStatus());
     }
 
     /**
      * 复核通过：校验同车同周期唯一、规范化、写哈希链、报告生效、检测单置为已出报告。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public InspectionReport approve(Long taskId, String opinion) {
-        ApprovalTask task = approvalTaskMapper.selectById(taskId);
-        if (task == null) {
-            throw new BizException(404, "审批任务不存在");
-        }
-        if (!"PENDING".equals(task.getStatus())) {
-            throw new BizException("该审批任务已处理");
-        }
+        ApprovalTask task = pendingForReview(taskId);
         if ("CORRECTION".equals(task.getBizType())) {
             return approveCorrection(task, opinion);
         }
@@ -167,14 +167,46 @@ public class ReportService {
         return approveReport(task, opinion);
     }
 
+    private ApprovalTask pendingForReview(Long taskId) {
+        ApprovalTask task = approvalTaskMapper.selectOne(Wrappers.<ApprovalTask>lambdaQuery()
+                .eq(ApprovalTask::getId, taskId).last("for update"));
+        if (task == null) {
+            throw new BizException(404, "审批任务不存在");
+        }
+        if (!"PENDING".equals(task.getStatus())) {
+            throw new BizException("该审批任务已处理");
+        }
+        if (Objects.equals(task.getApplyUserId(), AuthContext.userId())) {
+            throw new BizException(403, "本人提交的申请须由其他运营员或管理员复核");
+        }
+        return task;
+    }
+
+    private List<InspectionItem> reviewItems(Long orderId) {
+        return itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
+                .eq(InspectionItem::getOrderId, orderId)
+                .orderByAsc(InspectionItem::getSort).orderByAsc(InspectionItem::getId));
+    }
+
+    private void checkReviewMaterial(Long orderId, ReviewMaterial material) {
+        if ((material.items() != null && !material.items().equals(reviewItems(orderId)))
+                || (material.attachmentIds() != null && !material.attachmentIds().equals(attachmentService.idsForOrder(orderId)))) {
+            throw new BizException("检测记录或附件清单已变化，请退回后重新提交复核");
+        }
+    }
+
     private InspectionReport approveReport(ApprovalTask task, String opinion) {
         InspectionReport report = reportMapper.selectById(task.getBizId());
         if (report == null || !"DRAFT".equals(report.getStatus())) {
             throw new BizException("报告状态异常，无法通过审批");
         }
-        InspectionOrder order = orderMapper.selectById(task.getOrderId());
+        InspectionOrder order = orderMapper.lockById(task.getOrderId());
         if (order == null) {
             throw new BizException(404, "检测单不存在");
+        }
+
+        if (!OrderStatus.PENDING_APPROVAL.name().equals(order.getStatus())) {
+            throw new BizException("该检测单已退出待审批状态，无法出具报告");
         }
 
         String lockKey = "lock:report:issue:" + report.getVehicleId();
@@ -183,15 +215,13 @@ public class ReportService {
             throw new BizException("该车辆正在出具报告，请稍后重试");
         }
         try {
+            Vehicle vehicle = lockVehicle(report.getVehicleId());
             ensureNoActiveReport(report);
+            checkReviewMaterial(order.getId(), ReviewMaterial.read(task.getPayload()));
             // 必须先截断到秒再写库：MySQL DATETIME(0) 会四舍五入小数秒，
             // 若直接用当前时间，入库值与参与哈希的时间会相差 1 秒，导致链验真失败。
             Instant issuedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
 
-            Vehicle vehicle = vehicleMapper.selectById(report.getVehicleId());
-            if (vehicle == null) {
-                throw new BizException(404, "车辆不存在");
-            }
             List<DefectEntry> defects = defectsOf(task.getOrderId());
             ReportSnapshot snapshot = new ReportSnapshot(
                     report.getReportNo(),
@@ -204,7 +234,7 @@ public class ReportService {
                     report.getPriceHigh(),
                     issuedAt);
 
-            String canonicalJson = canonicalizer.canonicalize(snapshot);
+            String canonicalJson = fullSnapshot.issue(report, canonicalizer.canonicalize(snapshot));
             String reportHash = HashChain.sha256Hex(canonicalJson);
 
             evidenceService.append(report, reportHash, issuedAt);
@@ -234,13 +264,7 @@ public class ReportService {
 
     @Transactional
     public ApprovalTask reject(Long taskId, String opinion) {
-        ApprovalTask task = approvalTaskMapper.selectById(taskId);
-        if (task == null) {
-            throw new BizException(404, "审批任务不存在");
-        }
-        if (!"PENDING".equals(task.getStatus())) {
-            throw new BizException("该审批任务已处理");
-        }
+        ApprovalTask task = pendingForReview(taskId);
         InspectionReport report = reportMapper.selectById(task.getBizId());
         if (report != null && "DRAFT".equals(report.getStatus())) {
             report.setStatus("VOID");
@@ -269,7 +293,7 @@ public class ReportService {
     public Long submitCorrection(String reportNo, CorrectionRequest request) {
         InspectionReport report = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
                 .eq(InspectionReport::getReportNo, reportNo)
-                .last("limit 1"));
+                .last("limit 1 for update"));
         if (report == null || !"ACTIVE".equals(report.getStatus())) {
             throw new BizException("只有已生效的报告可以申请更正");
         }
@@ -283,11 +307,7 @@ public class ReportService {
         if (!allowed) {
             throw new BizException(403, "只有被指派的检测师或平台运营员可以申请更正");
         }
-        Long pending = approvalTaskMapper.selectCount(Wrappers.<ApprovalTask>lambdaQuery()
-                .eq(ApprovalTask::getOrderId, order.getId())
-                .eq(ApprovalTask::getBizType, "CORRECTION")
-                .eq(ApprovalTask::getStatus, "PENDING"));
-        if (pending != null && pending > 0) {
+        if (hasPendingCorrection(order.getId())) {
             throw new BizException("该检测单已有待处理的更正申请");
         }
 
@@ -304,12 +324,9 @@ public class ReportService {
             }
         }
 
-        String payload;
-        try {
-            payload = MAPPER.writeValueAsString(request.items());
-        } catch (Exception e) {
-            throw new BizException("更正内容序列化失败");
-        }
+        List<InspectionItem> originalItems = reviewItems(order.getId());
+        String payload = new ReviewMaterial(originalItems, attachmentService.idsForOrder(order.getId()),
+                request.items()).encode();
 
         ApprovalTask task = new ApprovalTask();
         task.setBizType("CORRECTION");
@@ -339,7 +356,8 @@ public class ReportService {
         if (order == null) {
             throw new BizException(404, "检测单不存在");
         }
-        List<CorrectionRequest.ItemChange> changes = readChanges(task.getPayload());
+        ReviewMaterial material = ReviewMaterial.read(task.getPayload());
+        List<CorrectionRequest.ItemChange> changes = material.changes();
         if (changes.isEmpty()) {
             throw new BizException("更正内容为空");
         }
@@ -350,6 +368,9 @@ public class ReportService {
             throw new BizException("该车辆正在出具报告，请稍后重试");
         }
         try {
+            Vehicle vehicle = lockVehicle(original.getVehicleId());
+            ensureNoActiveReport(original);
+            checkReviewMaterial(order.getId(), material);
             for (CorrectionRequest.ItemChange change : changes) {
                 InspectionItem item = itemMapper.selectById(change.itemId());
                 if (item == null || !Objects.equals(item.getOrderId(), order.getId())) {
@@ -366,14 +387,9 @@ public class ReportService {
                     .eq(InspectionItem::getOrderId, order.getId())
                     .orderByAsc(InspectionItem::getSort));
             ScoringEngine.Result result = ScoringEngine.score(items);
-            long center = BASE_PRICE_CENTS * result.totalScore() / 100;
-            long priceLow = center * 92 / 100 / 1000 * 1000;
-            long priceHigh = center * 108 / 100 / 1000 * 1000;
+            ReportEstimate estimate = ReportEstimate.calculate(result.totalScore(), result.grade());
 
-            InspectionReport latest = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
-                    .eq(InspectionReport::getOrderId, order.getId())
-                    .orderByDesc(InspectionReport::getVersion)
-                    .last("limit 1"));
+            InspectionReport latest = latestForOrder(order.getId());
             int nextVersion = latest == null ? 1 : latest.getVersion() + 1;
 
             InspectionReport corrected = new InspectionReport();
@@ -383,21 +399,20 @@ public class ReportService {
             corrected.setVersion(nextVersion);
             corrected.setTotalScore(result.totalScore());
             corrected.setGrade(result.grade());
-            corrected.setPriceLow(priceLow);
-            corrected.setPriceHigh(priceHigh);
+            corrected.setPriceLow(estimate.priceLow());
+            corrected.setPriceHigh(estimate.priceHigh());
             corrected.setStatus("DRAFT");
             corrected.setIssuedAt(LocalDateTime.now());
             corrected.setCreatedBy(AuthContext.userId());
             insertWithReportNoRetry(corrected);
 
             Instant issuedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
-            Vehicle vehicle = vehicleMapper.selectById(corrected.getVehicleId());
             List<DefectEntry> defects = defectsOf(order.getId());
             ReportSnapshot snapshot = new ReportSnapshot(
                     corrected.getReportNo(), vehicle.getVin(), vehicle.getMileage(),
                     corrected.getTotalScore(), corrected.getGrade(), defects,
                     corrected.getPriceLow(), corrected.getPriceHigh(), issuedAt);
-            String canonicalJson = canonicalizer.canonicalize(snapshot);
+            String canonicalJson = fullSnapshot.issue(corrected, canonicalizer.canonicalize(snapshot));
             String reportHash = HashChain.sha256Hex(canonicalJson);
             evidenceService.append(corrected, reportHash, issuedAt);
 
@@ -427,16 +442,11 @@ public class ReportService {
         }
     }
 
-    private List<CorrectionRequest.ItemChange> readChanges(String payload) {
-        if (payload == null || payload.isBlank()) {
-            return List.of();
-        }
-        try {
-            return MAPPER.readValue(payload, new TypeReference<List<CorrectionRequest.ItemChange>>() {
-            });
-        } catch (Exception e) {
-            throw new BizException("更正内容解析失败");
-        }
+    private boolean hasPendingCorrection(Long orderId) {
+        return approvalTaskMapper.selectCount(Wrappers.<ApprovalTask>lambdaQuery()
+                .eq(ApprovalTask::getOrderId, orderId)
+                .eq(ApprovalTask::getBizType, "CORRECTION")
+                .eq(ApprovalTask::getStatus, "PENDING")) > 0;
     }
 
     public ReportDetail detail(String reportNo) {
@@ -448,11 +458,33 @@ public class ReportService {
         }
         Vehicle vehicle = vehicleMapper.selectById(report.getVehicleId());
         InspectionOrder order = orderMapper.selectById(report.getOrderId());
-        List<InspectionItem> items = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
+        boolean archived = "SUPERSEDED".equals(report.getStatus());
+        List<InspectionItem> items;
+        if (archived) {
+            var snapshot = FullReportSnapshot.read(report.getCanonicalJson());
+            items = snapshot.has("items") ? FullReportSnapshot.archivedItems(snapshot) : List.of();
+        } else {
+            items = itemMapper.selectList(Wrappers.<InspectionItem>lambdaQuery()
                 .eq(InspectionItem::getOrderId, report.getOrderId())
-                .orderByAsc(InspectionItem::getSort));
-        return new ReportDetail(report, vehicle, order, items, defectsOf(report.getOrderId()),
-                attachmentService.list(report.getOrderId()));
+                    .orderByAsc(InspectionItem::getSort).orderByAsc(InspectionItem::getId));
+        }
+        UserPrincipal viewer = AuthContext.require();
+        String buyerOfferStatus = viewer.hasRole("BUYER")
+                ? intentionMapper.existingOfferStatus(report.getId(), viewer.id()) : null;
+        List<DefectEntry> defects = archived ? Canonicalizer.readDefects(report.getCanonicalJson()) : defectsOf(report.getOrderId());
+        ApprovalTask lastCorrection = null;
+        if ("ACTIVE".equals(report.getStatus())) {
+            lastCorrection = approvalTaskMapper.selectOne(Wrappers.<ApprovalTask>lambdaQuery()
+                    .select(ApprovalTask::getStatus, ApprovalTask::getApplyUserId, ApprovalTask::getOpinion)
+                    .eq(ApprovalTask::getBizType, "CORRECTION").eq(ApprovalTask::getBizId, report.getId())
+                    .orderByDesc(ApprovalTask::getId).last("limit 1"));
+        }
+        boolean pending = lastCorrection != null && "PENDING".equals(lastCorrection.getStatus());
+        String correctionOpinion = lastCorrection != null && "REJECTED".equals(lastCorrection.getStatus())
+                && Objects.equals(viewer.id(), lastCorrection.getApplyUserId()) ? lastCorrection.getOpinion() : null;
+        return new ReportDetail(report, vehicle, order, items, defects,
+                attachmentService.list(report.getOrderId()), buyerOfferStatus,
+                pending, correctionOpinion);
     }
 
     public List<InspectionReport> listByOrder(Long orderId) {
@@ -466,6 +498,21 @@ public class ReportService {
      */
     public List<com.usedcar.platform.report.dto.ReportMarketRow> market(String keyword, String grade) {
         return reportMapper.selectMarket(keyword, grade);
+    }
+
+    private InspectionReport latestForOrder(Long orderId) {
+        return reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
+                .eq(InspectionReport::getOrderId, orderId)
+                .orderByDesc(InspectionReport::getVersion)
+                .last("limit 1"));
+    }
+
+    private Vehicle lockVehicle(Long id) {
+        // 同一车辆的出具事务串行提交，即使 Redis 租约到期也不能重复出具。
+        Vehicle vehicle = vehicleMapper.selectOne(Wrappers.<Vehicle>lambdaQuery()
+                .eq(Vehicle::getId, id).last("for update"));
+        if (vehicle == null) throw new BizException(404, "车辆不存在");
+        return vehicle;
     }
 
     private void ensureNoActiveReport(InspectionReport report) {

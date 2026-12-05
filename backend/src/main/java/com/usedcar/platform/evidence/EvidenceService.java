@@ -3,10 +3,9 @@ package com.usedcar.platform.evidence;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.usedcar.platform.evidence.dto.ChainNode;
 import com.usedcar.platform.evidence.dto.ChainVerification;
-import com.usedcar.platform.evidence.dto.ReportVerification;
 import com.usedcar.platform.report.InspectionReport;
-import com.usedcar.platform.report.InspectionReportMapper;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
@@ -20,14 +19,11 @@ public class EvidenceService {
 
     private final EvidenceChainMapper chainMapper;
     private final ChainHeadMapper headMapper;
-    private final InspectionReportMapper reportMapper;
 
     public EvidenceService(EvidenceChainMapper chainMapper,
-                           ChainHeadMapper headMapper,
-                           InspectionReportMapper reportMapper) {
+                           ChainHeadMapper headMapper) {
         this.chainMapper = chainMapper;
         this.headMapper = headMapper;
-        this.reportMapper = reportMapper;
     }
 
     /**
@@ -65,6 +61,7 @@ public class EvidenceService {
         return headMapper.selectById(1);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ChainVerification verifyAll() {
         List<ChainNode> nodes = new ArrayList<>();
         for (EvidenceChainRecord record : list()) {
@@ -75,37 +72,17 @@ public class EvidenceService {
                     record.getRecordHash(),
                     toInstant(record.getIssuedAt())));
         }
-        return HashChain.verify(nodes);
-    }
-
-    /**
-     * 单份报告验真：重算规范化 JSON 的指纹，并与链上记录比对，再校验整条链。
-     */
-    public ReportVerification verifyReport(String reportNo) {
-        EvidenceChainRecord record = chainMapper.selectOne(Wrappers.<EvidenceChainRecord>lambdaQuery()
-                .eq(EvidenceChainRecord::getReportNo, reportNo)
-                .last("limit 1"));
-        if (record == null) {
-            return ReportVerification.notFound(reportNo);
+        ChainVerification verification = HashChain.verify(nodes);
+        if (!verification.valid()) {
+            return verification;
         }
-        InspectionReport report = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
-                .eq(InspectionReport::getReportNo, reportNo)
-                .last("limit 1"));
-        if (report == null || report.getCanonicalJson() == null) {
-            return ReportVerification.fail(reportNo, "报告数据缺失，无法重算指纹");
+        ChainNode last = nodes.get(nodes.size() - 1);
+        ChainHead head = head();
+        if (head == null || !Long.valueOf(last.seqNo()).equals(head.getSeqNo())
+                || !last.recordHash().equals(head.getLastHash())) {
+            return ChainVerification.fail(last.seqNo(), "末条存证记录与链头不一致");
         }
-
-        String recomputed = HashChain.sha256Hex(report.getCanonicalJson());
-        boolean hashMatched = recomputed.equals(record.getReportHash());
-        ChainVerification chain = verifyAll();
-        if (!hashMatched) {
-            return ReportVerification.fail(reportNo, "报告内容与存证指纹不一致，数据可能被篡改");
-        }
-        if (!chain.valid()) {
-            return ReportVerification.fail(reportNo, "存证链不完整：" + chain.reason());
-        }
-        return ReportVerification.pass(reportNo, report.getTotalScore(), report.getGrade(),
-                report.getIssuedAt(), record.getSeqNo(), record.getRecordHash());
+        return verification;
     }
 
     private Instant toInstant(LocalDateTime time) {

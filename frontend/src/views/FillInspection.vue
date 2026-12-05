@@ -1,11 +1,14 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { createInspectionDrafts } from '@/utils/inspectionDrafts'
+import { useAuthStore } from '@/stores/auth'
 import { getInspection, submitInspection } from '@/api/inspection'
 import { updateInspectionItem } from '@/api/inspectionItem'
 import { listAttachments, uploadAttachment, getAttachmentUrl } from '@/api/attachment'
 
+const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 const orderId = Number(route.params.id)
@@ -21,6 +24,7 @@ const categoryLabels = {
 
 const loading = ref(true)
 const order = ref(null)
+const returnOpinion = ref(null)
 const vehicle = ref(null)
 const items = ref([])
 const selectedId = ref(null)
@@ -28,6 +32,8 @@ const attachments = ref([])
 const saveHint = ref('')
 const submitting = ref(false)
 
+const drafts = createInspectionDrafts((itemId, data) => updateInspectionItem(orderId, itemId, data))
+let disposed = false
 let saveTimer = null
 let pollTimer = null
 
@@ -58,6 +64,13 @@ async function load() {
   loading.value = true
   try {
     const detail = await getInspection(orderId)
+    if (detail.order.status !== 'INSPECTING' || (auth.role !== 'ADMIN'
+      && (auth.role !== 'INSPECTOR' || detail.order.inspectorId !== auth.user?.userId))) {
+      ElMessage.warning('该检测单当前不可录入')
+      await router.replace('/inspections')
+      return
+    }
+    returnOpinion.value = detail.returnOpinion
     order.value = detail.order
     vehicle.value = detail.vehicle
     items.value = detail.items
@@ -75,23 +88,29 @@ function selectItem(item) {
 }
 
 function scheduleSave() {
+  drafts.edit(selected.value)
   saveHint.value = '保存中…'
   clearTimeout(saveTimer)
-  saveTimer = setTimeout(saveNow, 450)
+  saveTimer = setTimeout(flushDrafts, 450)
 }
 
-async function saveNow() {
-  if (!selected.value) return
-  const target = selected.value
+async function flushDrafts() {
+  clearTimeout(saveTimer)
+  if (!drafts.hasChanges()) return true
   try {
-    await updateInspectionItem(orderId, target.id, {
-      score: target.score,
-      defectLevel: target.defectLevel,
-      remark: target.remark
-    })
+    await drafts.flush()
     saveHint.value = '已保存 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false })
-  } catch (e) {
+    return true
+  } catch {
     saveHint.value = '保存失败'
+    return false
+  }
+}
+
+function beforeUnload(event) {
+  if (drafts.hasChanges()) {
+    event.preventDefault()
+    event.returnValue = ''
   }
 }
 
@@ -102,7 +121,7 @@ async function refreshAttachments() {
 
 function syncPolling() {
   clearTimeout(pollTimer)
-  if (pendingAttachments.value) {
+  if (!disposed && pendingAttachments.value) {
     pollTimer = setTimeout(refreshAttachments, 1500)
   }
 }
@@ -147,6 +166,7 @@ async function submit() {
   })
   submitting.value = true
   try {
+    if (!await flushDrafts()) return
     await submitInspection(orderId)
     ElMessage.success('提交成功，已进入待出报告状态')
     router.push('/inspections')
@@ -159,8 +179,28 @@ function back() {
   router.push('/inspections')
 }
 
-onMounted(load)
+async function canLeave() {
+  if (await flushDrafts()) return true
+  try {
+    await ElMessageBox.confirm('有检测项保存失败，离开后这些修改会丢失。', '离开录入页', {
+      confirmButtonText: '放弃修改并离开',
+      cancelButtonText: '留在此页'
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+onBeforeRouteLeave(canLeave)
+onBeforeRouteUpdate((to, from) => to.params.id === from.params.id || canLeave())
+onMounted(() => {
+  window.addEventListener('beforeunload', beforeUnload)
+  load()
+})
 onBeforeUnmount(() => {
+  disposed = true
+  window.removeEventListener('beforeunload', beforeUnload)
   clearTimeout(saveTimer)
   clearTimeout(pollTimer)
 })
@@ -179,11 +219,13 @@ onBeforeUnmount(() => {
       </div>
       <div class="actions">
         <span class="save-hint">{{ saveHint }}</span>
+        <el-button v-if="saveHint === '保存失败'" link type="primary" @click="flushDrafts">重试保存</el-button>
         <el-button @click="back">退出</el-button>
-        <el-button type="primary" :loading="submitting" @click="submit">提交检测</el-button>
+        <el-button type="primary" :disabled="!order" :loading="submitting" @click="submit">提交检测</el-button>
       </div>
     </div>
 
+    <el-alert v-if="returnOpinion" title="复核退回意见" :description="returnOpinion" type="warning" show-icon :closable="false" />
     <div class="body">
       <aside class="tree">
         <div v-for="group in groups" :key="group.category" class="group">
@@ -204,7 +246,7 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
-      <section v-if="selected" class="editor">
+      <section v-if="selected" :key="selected.id" class="editor">
         <h3>
           {{ selected.itemName }}
           <small>{{ selected.itemCode }}</small>
@@ -214,14 +256,14 @@ onBeforeUnmount(() => {
         <div class="field">
           <label>评分（0–100）</label>
           <div class="score-row">
-            <el-slider v-model="selected.score" :min="0" :max="100" :step="1" @change="scheduleSave" />
-            <el-input-number v-model="selected.score" :min="0" :max="100" @change="scheduleSave" />
+            <el-slider :disabled="submitting" v-model="selected.score" :min="0" :max="100" :step="1" @change="scheduleSave" />
+            <el-input-number :disabled="submitting" v-model="selected.score" :min="0" :max="100" @change="scheduleSave" />
           </div>
         </div>
 
         <div class="field">
           <label>缺陷等级（必选）</label>
-          <el-radio-group v-model="selected.defectLevel" @change="scheduleSave">
+          <el-radio-group :disabled="submitting" v-model="selected.defectLevel" @change="scheduleSave">
             <el-radio-button :value="0">无</el-radio-button>
             <el-radio-button :value="1">轻微</el-radio-button>
             <el-radio-button :value="2">一般</el-radio-button>
@@ -232,6 +274,7 @@ onBeforeUnmount(() => {
         <div class="field">
           <label>缺陷描述</label>
           <el-input
+            :disabled="submitting"
             v-model="selected.remark"
             type="textarea"
             :rows="3"

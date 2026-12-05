@@ -15,6 +15,9 @@ public record ReportDetail(
         InspectionOrder order,
         List<InspectionItem> items,
         List<DefectEntry> defects,
-        List<AttachmentView> attachments
+        List<AttachmentView> attachments,
+        String buyerOfferStatus,
+        boolean correctionPending,
+        String correctionOpinion
 ) {
 }

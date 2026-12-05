@@ -12,6 +12,14 @@ import java.util.List;
 public interface IntentionOrderMapper extends BaseMapper<IntentionOrder> {
 
     @Select("""
+            select status from intention_order
+            where report_id = #{reportId} and buyer_id = #{buyerId}
+              and status in ('PENDING', 'COUNTERED', 'ACCEPTED')
+            order by id desc limit 1
+            """)
+    String existingOfferStatus(@Param("reportId") Long reportId, @Param("buyerId") Long buyerId);
+
+    @Select("""
             <script>
             select i.id, i.report_id, i.buyer_id, i.offer_price, i.dealer_reply_price,
                    i.status, i.message, i.created_at, i.updated_at,
@@ -23,10 +31,11 @@ public interface IntentionOrderMapper extends BaseMapper<IntentionOrder> {
             left join sys_user b on b.id = i.buyer_id
             left join sys_user d on d.id = v.dealer_id
             <where>
-              <if test="buyerId != null">i.buyer_id = #{buyerId}</if>
+              <if test="buyerId != null">and i.buyer_id = #{buyerId}</if>
+              <if test="dealerId != null">and (v.dealer_id = #{dealerId} or v.dealer_id is null)</if>
             </where>
             order by i.id desc
             </script>
             """)
-    List<IntentionRow> selectRows(@Param("buyerId") Long buyerId);
+    List<IntentionRow> selectRows(@Param("buyerId") Long buyerId, @Param("dealerId") Long dealerId);
 }

@@ -8,6 +8,7 @@ import com.usedcar.platform.auth.AuthContext;
 import com.usedcar.platform.auth.Role;
 import com.usedcar.platform.auth.UserPrincipal;
 import com.usedcar.platform.common.BizException;
+import com.usedcar.platform.inspection.InspectionItemMapper;
 import com.usedcar.platform.inspection.InspectionOrder;
 import com.usedcar.platform.inspection.InspectionOrderMapper;
 import com.usedcar.platform.inspection.OrderStatus;
@@ -17,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.imageio.ImageIO;
@@ -41,21 +43,33 @@ public class AttachmentService {
     private static final Logger log = LoggerFactory.getLogger(AttachmentService.class);
 
     private final AttachmentMapper attachmentMapper;
+    private final TransactionTemplate transactions;
+    private final InspectionItemMapper itemMapper;
     private final InspectionOrderMapper orderMapper;
     private final ObjectStorageService objectStorageService;
     private final AuditLogService auditLogService;
     private final ThreadPoolExecutor attachmentExecutor;
 
     public AttachmentService(AttachmentMapper attachmentMapper,
+                             TransactionTemplate transactions,
+                             InspectionItemMapper itemMapper,
                              InspectionOrderMapper orderMapper,
                              ObjectStorageService objectStorageService,
                              AuditLogService auditLogService,
                              @Qualifier("attachmentExecutor") ThreadPoolExecutor attachmentExecutor) {
+        this.transactions = transactions;
+        this.itemMapper = itemMapper;
         this.attachmentMapper = attachmentMapper;
         this.orderMapper = orderMapper;
         this.objectStorageService = objectStorageService;
         this.auditLogService = auditLogService;
         this.attachmentExecutor = attachmentExecutor;
+    }
+
+    public List<Long> idsForOrder(Long orderId) {
+        return attachmentMapper.selectList(Wrappers.<Attachment>lambdaQuery()
+                .select(Attachment::getId).eq(Attachment::getOrderId, orderId)
+                .orderByAsc(Attachment::getId)).stream().map(Attachment::getId).toList();
     }
 
     public List<AttachmentView> list(Long orderId) {
@@ -66,7 +80,6 @@ public class AttachmentService {
     }
 
     public AttachmentView upload(Long orderId, Long itemId, MultipartFile file) {
-        InspectionOrder order = requireEditableOrder(orderId);
         if (file == null || file.isEmpty()) {
             throw new BizException("请选择要上传的文件");
         }
@@ -97,12 +110,30 @@ public class AttachmentService {
         attachment.setOriginHash(hash);
         attachment.setStatus("PENDING");
         attachment.setRetryCount(0);
-        attachmentMapper.insert(attachment);
+        try {
+            transactions.executeWithoutResult(status -> {
+                requireEditableOrder(orderId);
+                if (itemId != null) {
+                    var item = itemMapper.selectById(itemId);
+                    if (item == null || !orderId.equals(item.getOrderId())) {
+                        throw new BizException("附件对应的检测项不属于该检测单");
+                    }
+                }
+                attachmentMapper.insert(attachment);
+                auditLogService.record("UPLOAD", "ATTACHMENT", attachment.getId(),
+                        "上传附件 " + fileName + "（" + file.getSize() + " 字节）");
+            });
+        } catch (RuntimeException e) {
+            try {
+                Files.deleteIfExists(tempFile);
+            } catch (IOException cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            throw e;
+        }
 
         Path taskFile = tempFile;
         attachmentExecutor.execute(() -> process(attachment.getId(), orderId, taskFile, contentType));
-        auditLogService.record("UPLOAD", "ATTACHMENT", attachment.getId(),
-                "上传附件 " + fileName + "（" + file.getSize() + " 字节）");
         return toView(attachment);
     }
 
@@ -207,8 +238,8 @@ public class AttachmentService {
         return ".bin";
     }
 
-    private InspectionOrder requireEditableOrder(Long orderId) {
-        InspectionOrder order = orderMapper.selectById(orderId);
+    private void requireEditableOrder(Long orderId) {
+        InspectionOrder order = orderMapper.lockById(orderId);
         if (order == null) {
             throw new BizException(404, "检测单不存在");
         }
@@ -221,7 +252,6 @@ public class AttachmentService {
         if (!allowed) {
             throw new BizException(403, "只有被指派的检测师可以上传附件");
         }
-        return order;
     }
 
     private AttachmentView toView(Attachment attachment) {

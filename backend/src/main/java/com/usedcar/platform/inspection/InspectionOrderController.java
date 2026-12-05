@@ -43,7 +43,7 @@ public class InspectionOrderController {
     }
 
     @PostMapping
-    @RequireRole({"DEALER", "OPERATOR", "INSPECTOR", "ADMIN"})
+    @RequireRole({"DEALER", "OPERATOR"})
     public ApiResponse<InspectionOrder> create(@Valid @RequestBody CreateOrderRequest request) {
         return ApiResponse.ok(orderService.create(request));
     }
@@ -52,6 +52,12 @@ public class InspectionOrderController {
     @RequireRole({"INSPECTOR"})
     public ApiResponse<InspectionOrder> start(@PathVariable Long id) {
         return ApiResponse.ok(orderService.start(id));
+    }
+
+    @PostMapping("/{id}/resume")
+    @RequireRole({"INSPECTOR"})
+    public ApiResponse<InspectionOrder> resume(@PathVariable Long id) {
+        return ApiResponse.ok(orderService.resume(id));
     }
 
     @PostMapping("/{id}/submit")

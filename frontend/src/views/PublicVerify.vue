@@ -12,9 +12,10 @@ const searched = ref(false)
 const levelText = ['无', '轻微', '一般', '严重']
 
 async function doVerify() {
-  if (!reportNo.value.trim()) {
+  if (loading.value || !reportNo.value.trim()) {
     return
   }
+  result.value = null
   loading.value = true
   searched.value = true
   try {
@@ -46,6 +47,8 @@ onMounted(() => {
           v-model="reportNo"
           size="large"
           placeholder="例如 RP20261126350665"
+          :disabled="loading"
+          @input="result = null"
           clearable
           @keyup.enter="doVerify"
         />
@@ -124,7 +127,7 @@ onMounted(() => {
 
       <div class="chain-tip">
         本平台采用中心化哈希链存证：每份报告生成 SHA-256 指纹并与前序记录串联，
-        任何字段被改动都会导致指纹不一致并精准定位到字段。
+        新版核对报告字段、逐项检测记录和附件清单。历史报告按出具时保存的摘要核验。
       </div>
     </main>
   </div>

@@ -2,6 +2,7 @@ package com.usedcar.platform.evidence;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.usedcar.platform.evidence.dto.DefectEntry;
 import com.usedcar.platform.evidence.dto.ReportSnapshot;
@@ -64,6 +65,21 @@ public class Canonicalizer {
             return MAPPER.writeValueAsString(root);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("报告规范化失败", e);
+        }
+    }
+
+    public static List<DefectEntry> readDefects(String canonicalJson) {
+        try {
+            JsonNode entries = MAPPER.readTree(canonicalJson).required("defects");
+            if (!entries.isArray()) throw new IllegalArgumentException("缺陷清单格式异常");
+            List<DefectEntry> defects = new ArrayList<>();
+            for (JsonNode entry : entries) {
+                defects.add(new DefectEntry(entry.required("code").asText(),
+                        entry.required("level").intValue(), entry.required("deduct").intValue()));
+            }
+            return defects;
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("归档报告快照格式异常", e);
         }
     }
 
