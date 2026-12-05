@@ -45,6 +45,10 @@ public class IntentionService {
 
     @Transactional
     public IntentionOrder create(CreateIntentionRequest request) {
+        InspectionReport initial = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
+                .eq(InspectionReport::getReportNo, request.reportNo()));
+        if (initial == null) throw new BizException("报告不存在");
+        vehicleMapper.lockById(initial.getVehicleId());
         InspectionReport report = reportMapper.selectOne(Wrappers.<InspectionReport>lambdaQuery()
                 .eq(InspectionReport::getReportNo, request.reportNo())
                 .last("limit 1 for update"));
@@ -53,6 +57,9 @@ public class IntentionService {
         }
         if (request.offerPrice() == null || request.offerPrice() <= 0) {
             throw new BizException("出价必须大于 0");
+        }
+        if (intentionOrderMapper.findSaleForUpdate(report.getVehicleId()) != null) {
+            throw new BizException("该车辆已成交，无法继续出价");
         }
         if (intentionOrderMapper.existingOfferStatus(report.getId(), AuthContext.userId()) != null) {
             throw new BizException("你对该报告已有进行中或已成交的意向单");
@@ -81,6 +88,7 @@ public class IntentionService {
         if (price == null || price <= 0) {
             throw new BizException("还价必须大于 0");
         }
+        ensureNotSold(vehicleIdOf(intention), intention.getId());
         intention.setDealerReplyPrice(price);
         intention.setStatus("COUNTERED");
         intentionOrderMapper.updateById(intention);
@@ -165,8 +173,10 @@ public class IntentionService {
     }
 
     private IntentionOrder require(Long id) {
-        IntentionOrder intention = intentionOrderMapper.selectOne(Wrappers.<IntentionOrder>lambdaQuery()
-                .eq(IntentionOrder::getId, id).last("for update"));
+        IntentionOrder initial = intentionOrderMapper.selectById(id);
+        if (initial == null) throw new BizException(404, "意向单不存在");
+        vehicleMapper.lockById(vehicleIdOf(initial));
+        IntentionOrder intention = intentionOrderMapper.selectForUpdate(id);
         if (intention == null) {
             throw new BizException(404, "意向单不存在");
         }

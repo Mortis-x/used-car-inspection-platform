@@ -31,3 +31,7 @@ export function listMaintenance(vehicleId) {
 export function addMaintenance(vehicleId, data) {
   return request.post(`/vehicles/${vehicleId}/maintenance`, data)
 }
+
+export function updateMaintenance(vehicleId, recordId, data) {
+  return request.put(`/vehicles/${vehicleId}/maintenance/${recordId}`, data)
+}

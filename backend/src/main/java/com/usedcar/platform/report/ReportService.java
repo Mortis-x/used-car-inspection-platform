@@ -484,6 +484,7 @@ public class ReportService {
                 && Objects.equals(viewer.id(), lastCorrection.getApplyUserId()) ? lastCorrection.getOpinion() : null;
         return new ReportDetail(report, vehicle, order, items, defects,
                 attachmentService.list(report.getOrderId()), buyerOfferStatus,
+                intentionMapper.hasSale(report.getVehicleId()),
                 pending, correctionOpinion);
     }
 

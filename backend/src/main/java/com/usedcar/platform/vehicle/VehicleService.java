@@ -101,18 +101,50 @@ public class VehicleService {
 
     @Transactional
     public MaintenanceRecord addMaintenance(Long vehicleId, MaintenanceRequest request) {
-        get(vehicleId);
+        requireMaintenanceAccess(vehicleId);
         MaintenanceRecord record = new MaintenanceRecord();
         record.setVehicleId(vehicleId);
+        applyMaintenance(record, request);
+        maintenanceRecordMapper.insert(record);
+        auditLogService.record("CREATE", "MAINTENANCE", record.getId(), "新增维保记录");
+        return record;
+    }
+
+    @Transactional
+    public MaintenanceRecord updateMaintenance(Long vehicleId, Long recordId, MaintenanceRequest request) {
+        requireMaintenanceAccess(vehicleId);
+        MaintenanceRecord record = maintenanceRecordMapper.selectById(recordId);
+        if (record == null || !vehicleId.equals(record.getVehicleId())) {
+            throw new BizException(404, "该车辆没有这条维保记录");
+        }
+        applyMaintenance(record, request);
+        maintenanceRecordMapper.update(null, Wrappers.<MaintenanceRecord>lambdaUpdate()
+                .eq(MaintenanceRecord::getId, recordId).eq(MaintenanceRecord::getVehicleId, vehicleId)
+                .set(MaintenanceRecord::getRecordType, record.getRecordType())
+                .set(MaintenanceRecord::getRecordDate, record.getRecordDate())
+                .set(MaintenanceRecord::getMileage, record.getMileage())
+                .set(MaintenanceRecord::getProvider, record.getProvider())
+                .set(MaintenanceRecord::getContent, record.getContent())
+                .set(MaintenanceRecord::getAmount, record.getAmount()));
+        auditLogService.record("UPDATE", "MAINTENANCE", recordId, "编辑维保记录");
+        return record;
+    }
+
+    private void requireMaintenanceAccess(Long vehicleId) {
+        Vehicle vehicle = get(vehicleId);
+        var principal = AuthContext.require();
+        if (principal.hasRole(Role.DEALER.name()) && !principal.id().equals(vehicle.getDealerId())) {
+            throw new BizException(403, "只能为本车商车辆添加维保记录");
+        }
+    }
+
+    private void applyMaintenance(MaintenanceRecord record, MaintenanceRequest request) {
         record.setRecordType(request.recordType());
         record.setRecordDate(request.recordDate());
         record.setMileage(request.mileage());
         record.setProvider(request.provider());
         record.setContent(request.content());
         record.setAmount(request.amount());
-        maintenanceRecordMapper.insert(record);
-        auditLogService.record("CREATE", "MAINTENANCE", record.getId(), "新增维保记录");
-        return record;
     }
 
     public List<MaintenanceRecord> maintenanceList(Long vehicleId) {

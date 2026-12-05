@@ -79,9 +79,16 @@ public class VehicleController {
     }
 
     @PostMapping("/{id}/maintenance")
-    @RequireRole({"INSPECTOR", "OPERATOR"})
+    @RequireRole({"DEALER", "INSPECTOR", "OPERATOR"})
     public ApiResponse<MaintenanceRecord> addMaintenance(@PathVariable Long id,
                                                          @Valid @RequestBody MaintenanceRequest request) {
         return ApiResponse.ok(vehicleService.addMaintenance(id, request));
+    }
+
+    @PutMapping("/{id}/maintenance/{recordId}")
+    @RequireRole({"DEALER", "INSPECTOR", "OPERATOR"})
+    public ApiResponse<MaintenanceRecord> updateMaintenance(@PathVariable Long id, @PathVariable Long recordId,
+                                                            @Valid @RequestBody MaintenanceRequest request) {
+        return ApiResponse.ok(vehicleService.updateMaintenance(id, recordId, request));
     }
 }
