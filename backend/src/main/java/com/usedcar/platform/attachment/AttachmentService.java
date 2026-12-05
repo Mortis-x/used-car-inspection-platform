@@ -73,10 +73,13 @@ public class AttachmentService {
     }
 
     public List<AttachmentView> list(Long orderId) {
-        List<Attachment> attachments = attachmentMapper.selectList(Wrappers.<Attachment>lambdaQuery()
+        return recordsForOrder(orderId).stream().map(this::toView).toList();
+    }
+
+    public List<Attachment> recordsForOrder(Long orderId) {
+        return attachmentMapper.selectList(Wrappers.<Attachment>lambdaQuery()
                 .eq(Attachment::getOrderId, orderId)
                 .orderByAsc(Attachment::getId));
-        return attachments.stream().map(this::toView).toList();
     }
 
     public AttachmentView upload(Long orderId, Long itemId, MultipartFile file) {

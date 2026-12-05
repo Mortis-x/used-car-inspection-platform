@@ -16,6 +16,14 @@ export function updateVehicle(id, data) {
   return request.put(`/vehicles/${id}`, data)
 }
 
+export function importVehicles(rows) {
+  return request.post('/vehicles/import', { rows })
+}
+
+export function setVehicleEnabled(id, payload) {
+  return request.put('/vehicles/' + id + '/enabled', payload)
+}
+
 export function listMaintenance(vehicleId) {
   return request.get(`/vehicles/${vehicleId}/maintenance`)
 }
