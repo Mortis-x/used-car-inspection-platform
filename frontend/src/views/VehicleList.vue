@@ -50,7 +50,8 @@ const maintenanceForm = reactive({
 async function load() {
   loading.value = true
   try {
-    const data = await listVehicles(query)
+    const data = await listVehicles({ ...query, enabled: query.enabled === 'sold' ? undefined : query.enabled,
+      sold: query.enabled === 'sold' ? true : undefined })
     rows.value = data.records
     total.value = data.total
   } finally {
@@ -130,8 +131,8 @@ async function saveMaintenance() {
 }
 
 function canSetEnabled(row) {
-  return ['OPERATOR', 'ADMIN'].includes(auth.role) ||
-    (auth.role === 'DEALER' && row.dealerId === auth.user?.userId)
+  return !row.sold && (['OPERATOR', 'ADMIN'].includes(auth.role) ||
+    (auth.role === 'DEALER' && row.dealerId === auth.user?.userId))
 }
 
 async function changeEnabled(row) {
@@ -206,6 +207,7 @@ onMounted(load)
         />
         <el-select v-model="query.enabled" placeholder="全部状态" clearable style="width: 118px"
           @change="query.page = 1; load()">
+          <el-option label="已成交" value="sold" />
           <el-option label="已启用" :value="true" />
           <el-option label="已停用" :value="false" />
         </el-select>
@@ -229,7 +231,7 @@ onMounted(load)
       <el-table-column prop="transferCount" label="过户次数" width="100" />
       <el-table-column label="状态" width="95">
         <template #default="{ row }">
-          <el-tag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '已启用' : '已停用' }}</el-tag>
+          <el-tag :type="row.sold || row.enabled ? 'success' : 'info'">{{ row.sold ? '已成交' : (row.enabled ? '已启用' : '已停用') }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="操作" width="185" fixed="right">

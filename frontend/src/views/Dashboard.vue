@@ -36,7 +36,7 @@ const metrics = computed(() => {
       { label: '已生效报告', value: s.activeReports, path: '/report-center', icon: Checked, tone: 'green' }
     ],
     BUYER: [
-      { label: '可购报告', value: s.activeReports, path: '/report-center', icon: Files, tone: 'blue' },
+      { label: '可购报告', value: s.availableReports, path: '/report-center', icon: Files, tone: 'blue' },
       { label: '进行中意向', value: s.myIntentions, path: '/intentions', icon: TrendCharts, tone: 'violet' },
       { label: '我的纠纷', value: s.myDisputes, path: '/disputes', icon: Warning, tone: 'amber' },
       { label: '今日验真', value: s.todayVerifies, path: '/report-center', icon: Search, tone: 'green' }
@@ -182,7 +182,7 @@ onMounted(load)
           <el-icon :size="20"><component :is="item.icon" /></el-icon>
         </div>
         <div class="kpi-body">
-          <div class="kpi-value">{{ item.value ?? 0 }}</div>
+          <div class="kpi-value">{{ item.value ?? '—' }}</div>
           <div class="kpi-label">{{ item.label }}</div>
         </div>
         <el-icon class="kpi-arrow" :size="14"><ArrowRight /></el-icon>

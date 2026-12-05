@@ -31,7 +31,18 @@ let originalItems = []
 
 const qrVisible = ref(false)
 const qrCanvas = ref(null)
-const verifyUrl = `${window.location.origin}/verify?reportNo=${reportNo}`
+const verifyUrl = new URL('/verify?reportNo=' + encodeURIComponent(reportNo), window.location.origin).href
+const localOnly = ['localhost','127.0.0.1','[::1]'].includes(window.location.hostname)
+async function saveQr() {
+  try {
+    const link = document.createElement('a')
+    link.href = await QRCode.toDataURL(verifyUrl, { width: 640, margin: 4 })
+    link.download = reportNo + '-verify.png'
+    link.click()
+  } catch {
+    ElMessage.error('二维码导出失败，请重试')
+  }
+}
 
 const intentionVisible = ref(false)
 const intentionForm = ref({ price: null, message: '' })
@@ -68,8 +79,10 @@ const categoryRows = computed(() => {
   for (const item of detail.value.items) {
     const group = groups[item.category] || (groups[item.category] = { category: item.category, items: [], scoreSum: 0, weightSum: 0 })
     group.items.push(item)
-    group.scoreSum += (item.score || 0) * (item.weight || 1)
-    group.weightSum += item.weight || 1
+    // ScoringEngine 对缺失和非正权重均按一处理。
+    const weight = item.weight > 0 ? item.weight : 1
+    group.scoreSum += (item.score ?? 0) * weight
+    group.weightSum += weight
   }
   const labels = {
     EXTERIOR: '外观', INTERIOR: '内饰', ENGINE: '发动机舱',
@@ -122,10 +135,17 @@ function print() {
   window.print()
 }
 
+const downloading = ref(false)
 async function downloadPdf() {
+  if (downloading.value) return
+  downloading.value = true
   try {
     const blob = await downloadReportPdf(reportNo)
-    const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+    if (!(blob instanceof Blob) || await blob.slice(0, 5).text() !== '%PDF-') {
+      ElMessage.error('服务器未返回 PDF 文件，请刷新报告后重试')
+      return
+    }
+    const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
     link.download = reportNo + '.pdf'
@@ -133,6 +153,8 @@ async function downloadPdf() {
     setTimeout(() => URL.revokeObjectURL(url), 30000)
   } catch (e) {
     ElMessage.error('PDF 生成失败，请稍后重试')
+  } finally {
+    downloading.value = false
   }
 }
 
@@ -272,7 +294,7 @@ onMounted(load)
         </el-button>
         <el-button @click="openQr">二维码</el-button>
         <el-button v-if="canVerify" :loading="verifying" @click="doVerify">验真</el-button>
-        <el-button type="success" plain @click="downloadPdf">下载 PDF</el-button>
+        <el-button type="success" plain :loading="downloading" @click="downloadPdf">下载 PDF</el-button>
         <el-button type="primary" @click="print">打印报告</el-button>
       </div>
     </div>
@@ -323,6 +345,9 @@ onMounted(load)
         <el-table v-else :data="categoryRows" size="small">
           <el-table-column prop="label" label="检测大类" width="140" />
           <el-table-column prop="categoryScore" label="得分" width="90" />
+          <el-table-column label="分类计算" width="150">
+            <template #default="{ row }">{{ row.scoreSum }} ÷ {{ row.weightSum }} ≈ {{ row.categoryScore }}</template>
+          </el-table-column>
           <el-table-column label="检测项">
             <template #default="{ row }">
               {{ row.items.map((item) => `${item.itemName}(${item.score ?? '未填'})`).join('、') }}
@@ -434,6 +459,8 @@ onMounted(load)
           <canvas ref="qrCanvas" />
           <div class="qr-tip">扫码进入公开验真页，无需登录</div>
           <code class="qr-url">{{ verifyUrl }}</code>
+          <small v-if="localOnly">当前为本机地址，其他设备无法直接扫码访问。</small>
+          <el-button plain @click="saveQr">保存二维码 PNG</el-button>
         </div>
       </el-dialog>
 

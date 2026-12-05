@@ -33,9 +33,10 @@ public class VehicleController {
     @GetMapping
     public ApiResponse<Page<Vehicle>> page(@RequestParam(required = false) String keyword,
                                            @RequestParam(required = false) Boolean enabled,
+                                           @RequestParam(required = false) Boolean sold,
                                            @RequestParam(defaultValue = "1") long page,
                                            @RequestParam(defaultValue = "10") long size) {
-        return ApiResponse.ok(vehicleService.page(keyword, enabled, page, size));
+        return ApiResponse.ok(vehicleService.page(keyword, enabled, sold, page, size));
     }
 
     @GetMapping("/{id}")

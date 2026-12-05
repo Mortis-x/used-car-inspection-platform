@@ -28,3 +28,5 @@ start-all.ps1
 # 本机启动器
 启动.cmd
 
+
+/platform.jar

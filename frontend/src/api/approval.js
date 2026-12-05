@@ -15,3 +15,7 @@ export function approveTask(id, opinion) {
 export function rejectTask(id, opinion) {
   return request.post(`/approvals/${id}/reject`, { opinion })
 }
+
+export function withdrawTask(id) {
+  return request.post(`/approvals/${id}/withdraw`)
+}

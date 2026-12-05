@@ -145,8 +145,7 @@ function canFill(row) {
 }
 
 function canGenerate(row) {
-  return row.status === 'PENDING_REPORT' && (['OPERATOR', 'ADMIN'].includes(auth.role)
-    || (isInspector.value && row.inspectorId === auth.user?.userId))
+  return isInspector.value && row.status === 'PENDING_REPORT' && row.inspectorId === auth.user?.userId
 }
 
 async function generateSelected() {
@@ -243,14 +242,14 @@ onMounted(load)
         <el-button type="primary" plain @click="query.page = 1; load()">查询</el-button>
       </div>
       <div>
-        <el-button v-if="['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role)" :disabled="!selectedOrders.length"
+        <el-button v-if="isInspector" :disabled="!selectedOrders.length"
           :loading="generatingBatch" @click="generateSelected">批量出报告</el-button>
         <el-button v-if="canCreate" type="primary" @click="openCreate">新建检测单</el-button>
       </div>
     </div>
 
     <el-table v-loading="loading" :data="rows" stripe height="520" @selection-change="selectedOrders = $event">
-      <el-table-column v-if="['INSPECTOR', 'OPERATOR', 'ADMIN'].includes(auth.role)"
+      <el-table-column v-if="isInspector"
         type="selection" :selectable="canGenerate" width="42" />
       <el-table-column prop="orderNo" label="检测单号" width="165" />
       <el-table-column label="车辆" min-width="220">

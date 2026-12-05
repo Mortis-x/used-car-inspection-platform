@@ -10,6 +10,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ScoringEngineTest {
+    @Test
+    void rejectsUnmappedCategories() {
+        assertThrows(IllegalStateException.class, () -> ScoringEngine.score(List.of(item("X", 80, 2))));
+    }
+
+    @Test
+    void nonPositiveWeightUsesOne() {
+        var items = List.of(item("ENGINE", 60, 0), item("ENGINE", 90, 2));
+        assertEquals(80, ScoringEngine.score(items).totalScore());
+    }
+
+    @Test
+    void roundsHalfUpInsideCategory() {
+        var items = List.of(item("ENGINE", 79, 1), item("ENGINE", 80, 1));
+        assertEquals("A", ScoringEngine.score(items).grade());
+    }
+
 
     private InspectionItem item(String category, int score, int weight) {
         InspectionItem item = new InspectionItem();

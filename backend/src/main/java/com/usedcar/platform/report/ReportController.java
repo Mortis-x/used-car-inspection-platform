@@ -39,7 +39,7 @@ public class ReportController {
     }
 
     @PostMapping("/orders/{orderId}/generate")
-    @RequireRole({"INSPECTOR", "OPERATOR"})
+    @RequireRole({"INSPECTOR"})
     public ApiResponse<ReportBundle> generate(@PathVariable Long orderId,
                                               @RequestParam(required = false) String reason) {
         return ApiResponse.ok(reportService.generate(orderId, reason));
@@ -48,7 +48,7 @@ public class ReportController {
     public record BatchRequest(@NotEmpty @Size(max = 100) List<@NotNull Long> orderIds) {}
 
     @PostMapping("/orders/batch")
-    @RequireRole({"INSPECTOR", "OPERATOR"})
+    @RequireRole({"INSPECTOR"})
     public ApiResponse<List<BatchReportService.Result>> generateBatch(@Valid @RequestBody BatchRequest request) {
         return ApiResponse.ok(batchReports.generate(request.orderIds()));
     }

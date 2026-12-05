@@ -104,8 +104,8 @@ public class ReportService {
             throw new BizException("只有待出报告状态可以生成报告");
         }
         UserPrincipal viewer = AuthContext.require();
-        if (!viewer.hasRole("OPERATOR", "ADMIN") && !Objects.equals(order.getInspectorId(), viewer.id())) {
-            throw new BizException(403, "只有被指派的检测师或平台运营员可以生成报告");
+        if (!viewer.hasRole("INSPECTOR") || !Objects.equals(order.getInspectorId(), viewer.id())) {
+            throw new BizException(403, "只有被指派的检测师可以提交首次报告");
         }
         InspectionReport previous = latestForOrder(orderId);
         if (previous != null && !"VOID".equals(previous.getStatus())) {
@@ -168,6 +168,37 @@ public class ReportService {
     }
 
     private ApprovalTask pendingForReview(Long taskId) {
+        ApprovalTask task = lockPendingTask(taskId);
+        if (Objects.equals(task.getApplyUserId(), AuthContext.userId())) {
+            throw new BizException(403, "本人提交的申请须由其他运营员或管理员复核");
+        }
+        return task;
+    }
+
+    @Transactional
+    public void withdrawDraft(Long taskId) {
+        ApprovalTask task = lockPendingTask(taskId);
+        if (!"REPORT".equals(task.getBizType()) || !Objects.equals(task.getApplyUserId(), AuthContext.userId())) {
+            throw new BizException(403, "只能撤回自己提交的首次报告");
+        }
+        InspectionOrder order = orderMapper.lockById(task.getOrderId());
+        InspectionReport report = reportMapper.selectById(task.getBizId());
+        if (order == null || !OrderStatus.PENDING_APPROVAL.name().equals(order.getStatus())
+                || report == null || !"DRAFT".equals(report.getStatus())) {
+            throw new BizException("报告或检测单状态已变化，无法撤回");
+        }
+
+        report.setStatus("VOID");
+        reportMapper.updateById(report);
+        order.setStatus(OrderStatus.PENDING_REPORT.name());
+        orderMapper.updateById(order);
+        task.setStatus("CANCELLED");
+        task.setOpinion("申请人撤回首次报告，交由检测师重新提交");
+        approvalTaskMapper.updateById(task);
+        auditLogService.record("WITHDRAW", "REPORT", report.getId(), "撤回首次报告申请 " + report.getReportNo());
+    }
+
+    private ApprovalTask lockPendingTask(Long taskId) {
         ApprovalTask task = approvalTaskMapper.selectOne(Wrappers.<ApprovalTask>lambdaQuery()
                 .eq(ApprovalTask::getId, taskId).last("for update"));
         if (task == null) {
@@ -175,9 +206,6 @@ public class ReportService {
         }
         if (!"PENDING".equals(task.getStatus())) {
             throw new BizException("该审批任务已处理");
-        }
-        if (Objects.equals(task.getApplyUserId(), AuthContext.userId())) {
-            throw new BizException(403, "本人提交的申请须由其他运营员或管理员复核");
         }
         return task;
     }
@@ -498,7 +526,7 @@ public class ReportService {
      * 报告中心：所有已生效报告，供买家/车商浏览与发起交易。
      */
     public List<com.usedcar.platform.report.dto.ReportMarketRow> market(String keyword, String grade) {
-        return reportMapper.selectMarket(keyword, grade);
+        return reportMapper.selectMarket(keyword, grade, AuthContext.require().hasRole("BUYER"));
     }
 
     private InspectionReport latestForOrder(Long orderId) {

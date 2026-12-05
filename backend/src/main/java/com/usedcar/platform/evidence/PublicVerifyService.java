@@ -183,11 +183,15 @@ public class PublicVerifyService {
                 String storedValue = text(stored.get(field));
                 String currentValue = text(current.get(field));
                 if (!storedValue.equals(currentValue)) {
-                    diffs.add(new FieldDiff(labelOf(field), storedValue, currentValue));
+                    if ("vin".equals(field)) {
+                        diffs.add(new FieldDiff(labelOf(field), "已隐藏", "与存证不一致"));
+                    } else {
+                        diffs.add(new FieldDiff(labelOf(field), storedValue, currentValue));
+                    }
                 }
             }
         } catch (Exception e) {
-            diffs.add(new FieldDiff("canonical", "解析失败", e.getMessage()));
+            diffs.add(new FieldDiff("canonical", "解析失败", "请联系平台复核"));
         }
         return diffs;
     }
@@ -269,9 +273,9 @@ public class PublicVerifyService {
         }
 
         private static String maskPlate(String plate) {
-            if (plate == null || plate.length() < 4) {
-                return plate;
-            }
+            if (plate == null || plate.isBlank()) return null;
+            plate = plate.strip();
+            if (plate.length() <= 4) return "***";
             return plate.substring(0, 2) + "***" + plate.substring(plate.length() - 2);
         }
     }

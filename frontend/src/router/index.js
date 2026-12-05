@@ -30,13 +30,13 @@ const routes = [
         path: 'inspections',
         name: 'inspections',
         component: () => import('@/views/InspectionList.vue'),
-        meta: { title: '检测单' }
+        meta: { title: '检测单', roles: ['DEALER', 'INSPECTOR', 'ADMIN'] }
       },
       {
         path: 'inspections/:id/fill',
         name: 'inspection-fill',
         component: () => import('@/views/FillInspection.vue'),
-        meta: { title: '检测录入' }
+        meta: { title: '检测录入', roles: ['DEALER', 'INSPECTOR', 'ADMIN'] }
       },
       {
         path: 'approvals',

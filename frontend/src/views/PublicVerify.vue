@@ -1,35 +1,97 @@
 <script setup>
-import { onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { verifyPublicReport } from '@/api/publicVerify'
 
+import { parseNumber } from '@/utils/reportNumber'
+const error = ref('')
 const route = useRoute()
-const reportNo = ref(route.query.reportNo || '')
+const router = useRouter()
+const reportNo = ref('')
+let requestId = 0
 const loading = ref(false)
 const result = ref(null)
 const searched = ref(false)
 
+function resetSearch() {
+  ++requestId
+  loading.value = false
+  if (route.query.reportNo != null) {
+    const { reportNo: previous, ...query } = route.query
+    router.replace({ path: route.path, query })
+  }
+  reportNo.value = ''
+  error.value = ''
+  result.value = null
+  searched.value = false
+  document.querySelector('.search input')?.focus()
+}
+
 const levelText = ['无', '轻微', '一般', '严重']
 
 async function doVerify() {
-  if (loading.value || !reportNo.value.trim()) {
+  if (loading.value) return
+  error.value = ''
+  const number = parseNumber(reportNo.value)
+  if (!number) {
+    error.value = '请输入 RP 和 14 位数字，例如 RP20261126350665'
     return
   }
+  const request = ++requestId
   result.value = null
   loading.value = true
   searched.value = true
   try {
-    result.value = await verifyPublicReport(reportNo.value.trim())
+    const response = await verifyPublicReport(number)
+    if (request === requestId) result.value = response
+  } catch {
+    if (request !== requestId) return
+    error.value = '暂时无法完成查询，请检查网络后重试。这不代表报告无效。'
   } finally {
-    loading.value = false
+    if (request === requestId) loading.value = false
   }
 }
 
-onMounted(() => {
-  if (reportNo.value) {
-    doVerify()
-  }
+watch(() => route.query.reportNo, value => {
+  ++requestId
+  loading.value = false
+  result.value = null
+  searched.value = false
+  error.value = ''
+  reportNo.value = typeof value === 'string' ? value : ''
+  if (Array.isArray(value)) error.value = '链接包含多个报告编号，请只保留一个'
+  else if (reportNo.value) doVerify()
+}, { immediate: true })
+const severity = ref(0)
+const defectRows = computed(() => (result.value?.defects || [])
+  .filter(item => item.defectLevel >= severity.value)
+  .sort((a, b) => b.defectLevel - a.defectLevel || b.deduct - a.deduct))
+watch(result, () => { severity.value = 0 })
+const fingerprint = ref('')
+watch(result, () => { fingerprint.value = '' })
+const comparison = computed(() => {
+  const text = fingerprint.value.trim().toLowerCase()
+  if (!text) return ''
+  if (!/^[a-f0-9]{64}$/.test(text)) return '请输入完整的 64 位十六进制指纹'
+  return text === result.value?.recordHash?.toLowerCase()
+    ? '与本次查询的存证指纹一致' : '指纹不一致，请核对报告编号与版本'
 })
+const copyStatus = ref('')
+watch(result, () => { copyStatus.value = '' })
+async function copyLink() {
+  const current = result.value
+  const url = new URL('/verify', window.location.origin)
+  url.searchParams.set('reportNo', current.reportNo)
+  try {
+    await navigator.clipboard.writeText(url.href)
+    if (current === result.value) copyStatus.value = '已复制验真链接'
+  } catch {
+    if (current === result.value) copyStatus.value = '请手动复制：' + url.href
+  }
+}
+function printVerification() {
+  window.print()
+}
 </script>
 
 <template>
@@ -41,28 +103,38 @@ onMounted(() => {
 
     <main class="card">
       <h1>报告真伪查询</h1>
-      <p class="hint">输入报告编号，或扫描报告二维码，比对链上存证指纹</p>
-      <div class="search">
+      <p class="hint">输入编号或粘贴验真链接，也可扫描报告二维码。链接仅用于提取编号。</p>
+      <div class="search" :aria-busy="loading">
         <el-input
           v-model="reportNo"
           size="large"
           placeholder="例如 RP20261126350665"
           :disabled="loading"
-          @input="result = null"
+          aria-label="报告编号"
+          @input="result = null; error = ''"
           clearable
           @keyup.enter="doVerify"
         />
         <el-button type="primary" size="large" :loading="loading" @click="doVerify">立即验真</el-button>
       </div>
 
+      <p v-if="error" role="alert" style="color:#a52c19">{{ error }}</p>
       <template v-if="searched && result">
         <div :class="['result', result.valid ? 'pass' : 'fail']">
           <div class="result-head">
             <span class="badge">{{ result.valid ? '验真通过' : '验真未通过' }}</span>
             <span class="report-no">{{ result.reportNo }}</span>
           </div>
-          <p class="message">{{ result.message }}</p>
+          <p class="message" role="status">{{ result.message }}</p>
+          <el-button plain size="small" @click="resetSearch">查询另一份报告</el-button>
 
+          <el-button v-if="result.valid" plain size="small" @click="copyLink">复制验真链接</el-button>
+          <p v-if="copyStatus" class="copy-hint" role="status">{{ copyStatus }}</p>
+
+          <p v-if="result.valid" class="print-action">
+            <el-button link type="primary" @click="printVerification">打印验真摘要</el-button>
+          </p>
+          <p class="print-note">核验摘要，仅反映查询时的存证一致性。正式报告请另行下载。</p>
           <div class="summary" v-if="result.totalScore != null">
             <div class="item">
               <span class="label">车况等级</span>
@@ -103,6 +175,12 @@ onMounted(() => {
             <code>{{ result.recordHash }}</code>
           </div>
 
+          <details v-if="result.valid && result.recordHash" class="compare">
+            <summary>比对已有存证指纹</summary>
+            <el-input v-model="fingerprint" aria-label="待比对指纹" placeholder="仅在本页比较，不上传" clearable />
+            <p role="status">{{ comparison }}</p>
+          </details>
+
           <div class="diff" v-if="result.diffs && result.diffs.length">
             <div class="diff-title">不一致字段（存储值 → 当前值）</div>
             <el-table :data="result.diffs" size="small">
@@ -113,13 +191,19 @@ onMounted(() => {
           </div>
 
           <div class="defects" v-if="result.defects && result.defects.length">
-            <div class="diff-title">缺陷摘要</div>
-            <el-table :data="result.defects" size="small">
-              <el-table-column prop="itemCode" label="检测项" width="140" />
-              <el-table-column label="缺陷等级" width="110">
+            <div class="diff-title">缺陷摘要（{{ defectRows.length }} / {{ result.defects.length }}）</div>
+            <label>最低等级
+              <select v-model.number="severity" aria-label="最低等级">
+                <option :value="0">全部</option><option :value="2">一般及以上</option>
+                <option :value="3">严重</option>
+              </select>
+            </label>
+            <el-table :data="defectRows" size="small" empty-text="无符合条件的缺陷">
+              <el-table-column prop="itemCode" label="检测项" min-width="88" />
+              <el-table-column label="缺陷等级" width="84">
                 <template #default="{ row }">{{ levelText[row.defectLevel] }}</template>
               </el-table-column>
-              <el-table-column prop="deduct" label="扣分" width="90" />
+              <el-table-column prop="deduct" label="扣分" width="58" />
             </el-table>
           </div>
         </div>
@@ -134,6 +218,10 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.copy-hint { overflow-wrap: anywhere; font-size: 13px; }
+.compare { margin: 12px 0; }
+.compare summary { cursor: pointer; padding: 8px 0; }
+.defects select { padding: 6px; margin: 4px 0 10px; border: 1px solid #acb9c7; border-radius: 6px; }
 .verify-page {
   min-height: 100vh;
   background: radial-gradient(circle at 20% 20%, #1c3d6e 0%, #0d1a2f 55%, #070e1a 100%);
@@ -301,6 +389,14 @@ onMounted(() => {
 }
 
 @media (max-width: 640px) {
+  .verify-page { padding: 22px 12px; }
+  .result { padding: 14px; }
+  .result-head, .hash { flex-direction: column; gap: 8px; align-items: flex-start; }
+  .report-no, .summary .value { overflow-wrap: anywhere; }
+  .summary { grid-template-columns: minmax(0, 1fr); }
+  .card { min-width: 0; box-sizing: border-box; }
+  .search :deep(.el-button) { min-height: 44px; }
+
   .card {
     padding: 24px 18px;
   }
@@ -308,5 +404,14 @@ onMounted(() => {
   .search {
     flex-direction: column;
   }
+}
+.print-note { display: none; }
+@media print {
+  .verify-page, .card, .result { display: block; background: white; color: black; padding: 0; border: 0; box-shadow: none; }
+  .search, .hint, .compare, .copy-hint, .print-action, .el-button, .defects, .slogan, .card h1 { display: none !important; }
+  .print-note { display: block; }
+  .brand { margin-bottom: 8px; }
+  .summary { grid-template-columns: 1fr 1fr; }
+  .summary .item, .hash { break-inside: avoid; }
 }
 </style>

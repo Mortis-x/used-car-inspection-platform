@@ -31,6 +31,12 @@ public class GlobalExceptionHandler {
         return ApiResponse.fail(400, message);
     }
 
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public ApiResponse<Void> handleMissingResource() {
+        return ApiResponse.fail(404, "资源不存在");
+    }
+
     @ExceptionHandler(Exception.class)
     @ResponseStatus(HttpStatus.OK)
     public ApiResponse<Void> handleOther(Exception e) {
@@ -38,3 +44,4 @@ public class GlobalExceptionHandler {
         return ApiResponse.fail(500, "系统繁忙，请稍后重试");
     }
 }
+

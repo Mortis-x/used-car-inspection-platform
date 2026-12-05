@@ -48,6 +48,7 @@ class ReportServiceTest {
                 mock(ApprovalTaskMapper.class), null, null, null, null, mock(AuditLogService.class), mock(AttachmentService.class));
         var order = new InspectionOrder();
         order.setStatus("PENDING_REPORT");
+        order.setInspectorId(1L);
         var previous = new InspectionReport();
         previous.setStatus("VOID");
         previous.setVersion(1);
@@ -57,7 +58,7 @@ class ReportServiceTest {
         when(orders.lockById(3L)).thenReturn(order);
         when(reports.selectOne(any())).thenReturn(previous);
         when(items.selectList(any())).thenReturn(List.of(item));
-        AuthContext.set(new UserPrincipal(1L, "operator", "", "OPERATOR"));
+        AuthContext.set(new UserPrincipal(1L, "inspector", "", "INSPECTOR"));
         try {
             service.generate(3L, "复核");
             var replacement = ArgumentCaptor.forClass(InspectionReport.class);

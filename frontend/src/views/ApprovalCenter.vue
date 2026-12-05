@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
-import { getApproval, listApprovals, approveTask, rejectTask } from '@/api/approval'
+import { getApproval, listApprovals, approveTask, rejectTask, withdrawTask } from '@/api/approval'
 
 const activeTab = ref('PENDING')
 const loading = ref(false)
@@ -11,7 +11,8 @@ const rows = ref([])
 const tabs = [
   { name: 'PENDING', label: '待审批' },
   { name: 'APPROVED', label: '已通过' },
-  { name: 'REJECTED', label: '已驳回' }
+  { name: 'REJECTED', label: '已驳回' },
+  { name: 'CANCELLED', label: '已取消' }
 ]
 
 let latestRequest = 0
@@ -98,6 +99,26 @@ async function decide(pass) {
     } finally {
       await Promise.all([load(), ...(visible.value ? [readDetail(id)] : [])])
     }
+  } finally {
+    deciding.value = false
+  }
+}
+
+async function withdraw() {
+  if (!pending.value || !own.value || correction.value || deciding.value) return
+  const id = task.value.id
+  deciding.value = true
+  try {
+    try {
+      await ElMessageBox.confirm('撤回后，检测师可用原检测结果重新提交报告。', '撤回报告申请',
+        { confirmButtonText: '确认撤回', cancelButtonText: '取消' })
+    } catch {
+      return
+    }
+    await withdrawTask(id)
+    visible.value = false
+    ElMessage.success('已撤回，检测单回到待出报告')
+    await load()
   } finally {
     deciding.value = false
   }
@@ -211,7 +232,7 @@ onMounted(load)
           <p v-else class="sub-text">此次申请没有检测附件。</p>
 
           <h4>复核意见</h4>
-          <el-alert v-if="pending && own" title="本人提交的申请，等待其他运营员或管理员复核。" type="info" :closable="false" />
+          <el-alert v-if="pending && own" :title="correction ? '本人提交的更正申请，等待其他运营员或管理员复核。' : '可撤回本人提交的首次报告，由检测师重新提交。'" type="info" :closable="false" />
           <el-input v-else-if="pending" v-model="opinion" type="textarea" :rows="3" maxlength="500" show-word-limit
             :disabled="deciding" placeholder="退回或驳回时，请说明需要补充的检测项或材料。" />
           <template v-else>
@@ -223,6 +244,7 @@ onMounted(load)
       </div>
       <template #footer>
         <el-button :disabled="deciding" @click="visible = false">关闭</el-button>
+        <el-button v-if="pending && own && !correction" type="warning" plain :disabled="deciding || reading" @click="withdraw">撤回报告申请</el-button>
         <template v-if="pending && !own">
           <el-button type="danger" plain :disabled="deciding || reading" @click="decide(false)">{{ correction ? '驳回更正' : '退回补充' }}</el-button>
           <el-button type="primary" :disabled="deciding || reading" @click="decide(true)">{{ correction ? '批准更正' : '通过并出具报告' }}</el-button>

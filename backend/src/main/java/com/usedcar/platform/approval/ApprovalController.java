@@ -41,6 +41,12 @@ public class ApprovalController {
         return ApiResponse.ok(approvalService.detail(id));
     }
 
+    @PostMapping("/{id}/withdraw")
+    public ApiResponse<Void> withdraw(@PathVariable Long id) {
+        reportService.withdrawDraft(id);
+        return ApiResponse.ok(null);
+    }
+
     @PostMapping("/{id}/approve")
     @RequireRole({"OPERATOR"})
     public ApiResponse<InspectionReport> approve(@PathVariable Long id,

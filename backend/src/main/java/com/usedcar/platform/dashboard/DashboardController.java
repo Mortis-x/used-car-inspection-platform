@@ -4,6 +4,7 @@ import com.usedcar.platform.auth.AuthContext;
 import com.usedcar.platform.auth.Role;
 import com.usedcar.platform.auth.UserPrincipal;
 import com.usedcar.platform.common.ApiResponse;
+import com.usedcar.platform.report.InspectionReportMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.beans.factory.annotation.Value;
 
@@ -21,14 +22,16 @@ import java.util.Map;
 public class DashboardController {
 
     private final JdbcTemplate jdbcTemplate;
+    private final InspectionReportMapper reportMapper;
 
     @Value("${app.workflow.review-hours:48}")
     private long reviewHours;
     @Value("${app.workflow.dispute-hours:72}")
     private long disputeHours;
 
-    public DashboardController(JdbcTemplate jdbcTemplate) {
+    public DashboardController(JdbcTemplate jdbcTemplate, InspectionReportMapper reportMapper) {
         this.jdbcTemplate = jdbcTemplate;
+        this.reportMapper = reportMapper;
     }
 
     public record DashboardSummary(
@@ -36,6 +39,7 @@ public class DashboardController {
             long inspecting,
             long pendingReport,
             long activeReports,
+            long availableReports,
             long pendingApprovals,
             long openDisputes,
             long arbitratingDisputes,
@@ -92,6 +96,7 @@ public class DashboardController {
                 orderStatus.getOrDefault("INSPECTING", 0L),
                 orderStatus.getOrDefault("PENDING_REPORT", 0L),
                 activeReports,
+                reportMapper.countAvailableReports(),
                 pendingApprovals,
                 openDisputes,
                 arbitrating,

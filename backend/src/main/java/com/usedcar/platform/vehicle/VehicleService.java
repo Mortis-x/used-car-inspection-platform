@@ -17,6 +17,11 @@ import java.util.Locale;
 @Service
 public class VehicleService {
 
+    private static final String SOLD = """
+            EXISTS (SELECT 1 FROM intention_order i JOIN inspection_report r ON r.id = i.report_id
+                    WHERE r.vehicle_id = vehicle.id AND i.status = 'ACCEPTED')
+            """;
+
     private final VehicleMapper vehicleMapper;
     private final MaintenanceRecordMapper maintenanceRecordMapper;
     private final AuditLogService auditLogService;
@@ -29,10 +34,13 @@ public class VehicleService {
         this.auditLogService = auditLogService;
     }
 
-    public Page<Vehicle> page(String keyword, Boolean enabled, long pageNum, long pageSize) {
+    public Page<Vehicle> page(String keyword, Boolean enabled, Boolean sold, long pageNum, long pageSize) {
         Page<Vehicle> page = new Page<>(pageNum, pageSize);
-        return vehicleMapper.selectPage(page, Wrappers.<Vehicle>lambdaQuery()
+        return vehicleMapper.selectPage(page, Wrappers.<Vehicle>query()
+                .select("vehicle.*", "(" + SOLD + ") AS sold").lambda()
                 .eq(enabled != null, Vehicle::getEnabled, enabled)
+                .apply(Boolean.TRUE.equals(sold), SOLD)
+                .apply(enabled != null, "NOT " + SOLD)
                 .and(keyword != null && !keyword.isBlank(), wrapper -> wrapper
                         .like(Vehicle::getVin, keyword)
                         .or().like(Vehicle::getPlateNo, keyword)
@@ -88,6 +96,10 @@ public class VehicleService {
         var principal = AuthContext.require();
         if (principal.hasRole(Role.DEALER.name()) && !principal.id().equals(vehicle.getDealerId())) {
             throw new BizException(403, "只能变更本车商车辆的状态");
+        }
+        if (vehicleMapper.selectCount(Wrappers.<Vehicle>lambdaQuery()
+                .eq(Vehicle::getId, id).apply(SOLD)) > 0) {
+            throw new BizException("车辆已成交，无法启用或停用");
         }
         if (Boolean.valueOf(enabled).equals(vehicle.getEnabled())) {
             return vehicle;

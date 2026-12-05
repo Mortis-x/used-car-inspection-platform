@@ -33,6 +33,9 @@ public class Vehicle {
 
     private Boolean enabled;
 
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private boolean sold;
+
     private Long dealerId;
 
     private Long createdBy;

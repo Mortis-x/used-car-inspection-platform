@@ -75,7 +75,7 @@ async function load() {
     vehicle.value = detail.vehicle
     items.value = detail.items
     if (!selectedId.value) {
-      selectedId.value = items.value[0]?.id || null
+      selectedId.value = (items.value.find(item => !isDone(item)) || items.value[0])?.id ?? null
     }
     await refreshAttachments()
   } finally {
@@ -157,6 +157,7 @@ function itemNameOf(itemId) {
 
 async function submit() {
   if (filledCount.value < totalCount.value) {
+    nextIncomplete()
     ElMessage.warning(`还有 ${totalCount.value - filledCount.value} 个检测项未填写完整`)
     return
   }
@@ -204,6 +205,28 @@ onBeforeUnmount(() => {
   clearTimeout(saveTimer)
   clearTimeout(pollTimer)
 })
+function nextIncomplete() {
+  itemTerm.value = ""
+  const list = items.value
+  const start = list.findIndex(item => item.id === selectedId.value)
+  for (let i = 1; i <= list.length; i++) {
+    const next = list[(start + i) % list.length]
+    if (!isDone(next)) {
+      selectItem(next)
+      return
+    }
+  }
+}
+const itemTerm = ref('')
+const visibleGroups = computed(() => {
+  const key = itemTerm.value.trim().toLowerCase()
+  if (!key) return groups.value
+  return groups.value.map(group => {
+    const matches = group.items.filter(item =>
+      [item.itemCode, item.itemName, group.label].some(s => s?.toLowerCase().includes(key)))
+    return { ...group, items: matches, filled: matches.filter(isDone).length }
+  }).filter(group => group.items.length)
+})
 </script>
 
 <template>
@@ -228,7 +251,9 @@ onBeforeUnmount(() => {
     <el-alert v-if="returnOpinion" title="复核退回意见" :description="returnOpinion" type="warning" show-icon :closable="false" />
     <div class="body">
       <aside class="tree">
-        <div v-for="group in groups" :key="group.category" class="group">
+        <el-input v-model="itemTerm" clearable placeholder="查名称、编码或类别" aria-label="查找检测项" />
+        <p v-if="!visibleGroups.length && !loading">没有匹配的检测项</p>
+        <div v-for="group in visibleGroups" :key="group.category" class="group">
           <div class="cat">
             <span>{{ group.label }}</span>
             <span class="cat-count">{{ group.filled }}/{{ group.items.length }}</span>
@@ -328,6 +353,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="footer">
+      <el-button plain :disabled="submitting || filledCount === totalCount" @click="nextIncomplete">下一未填项</el-button>
       <div class="progress-text">已完成 {{ filledCount }} / {{ totalCount }} 项</div>
       <el-progress :percentage="percent" :stroke-width="10" style="flex: 1" />
     </div>

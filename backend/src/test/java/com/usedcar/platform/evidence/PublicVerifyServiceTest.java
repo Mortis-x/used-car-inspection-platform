@@ -52,6 +52,16 @@ class PublicVerifyServiceTest {
         when(evidence.verifyAll()).thenReturn(ChainVerification.pass());
 
         assertTrue(service.verify("RP1", null, null).valid());
+        vehicle.setPlateNo(" 沪A12 ");
+        assertEquals("***", service.verify("RP1", null, null).plateMasked());
+        vehicle.setPlateNo("沪A12345");
+        assertEquals("沪A***45", service.verify("RP1", null, null).plateMasked());
+        vehicle.setVin("DIFFERENT");
+        var mismatch = service.verify("RP1", null, null);
+        assertFalse(mismatch.valid());
+        assertEquals("已隐藏", mismatch.diffs().getFirst().stored());
+        assertFalse(mismatch.diffs().getFirst().current().contains("DIFFERENT"));
+        vehicle.setVin("VIN");
         vehicle.setMileage(95000);
         var changed = service.verify("RP1", null, null);
         assertFalse(changed.valid());

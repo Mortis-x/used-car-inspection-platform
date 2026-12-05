@@ -113,7 +113,13 @@ onMounted(load)
           <div class="sub-text">{{ row.plateNo || '-' }} · {{ row.mileage }} km</div>
         </template>
       </el-table-column>
-      <el-table-column prop="reportNo" label="报告编号" width="170" />
+      <el-table-column label="报告编号" width="170">
+        <template #default="{ row }">
+          <router-link :to="{ name: 'report-detail', params: { reportNo: row.reportNo } }">
+            {{ row.reportNo }}
+          </router-link>
+        </template>
+      </el-table-column>
       <el-table-column prop="buyerName" label="买家" width="100" />
       <el-table-column label="买家出价" width="120">
         <template #default="{ row }">{{ yuan(row.offerPrice) }} 元</template>
